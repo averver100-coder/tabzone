@@ -2,7 +2,7 @@ import {
   collection,
   deleteDoc,
   doc,
-  onSnapshot,
+  getDocs,
   query,
   setDoc,
 } from 'firebase/firestore';
@@ -14,7 +14,11 @@ import { triggerAutoBackupIfNeeded } from './backupService';
 const APPROVERS_COLLECTION = 'approvers';
 const LOCAL_STORAGE_APPROVERS_KEY = 'tabzone_approvers_cache';
 
-function getLocalApprovers(): Approver[] {
+// In-memory cache & deduplication (zero onSnapshot listeners)
+let cachedApprovers: Approver[] | null = null;
+let approversFetchInFlight: Promise<Approver[]> | null = null;
+
+export function getLocalApprovers(): Approver[] {
   try {
     const raw = localStorage.getItem(LOCAL_STORAGE_APPROVERS_KEY);
     if (raw !== null) {
@@ -27,7 +31,7 @@ function getLocalApprovers(): Approver[] {
         return true;
       });
     }
-  } catch (e) {
+  } catch {
     // Ignore error
   }
   return [];
@@ -36,55 +40,62 @@ function getLocalApprovers(): Approver[] {
 function saveLocalApprovers(approvers: Approver[]) {
   try {
     localStorage.setItem(LOCAL_STORAGE_APPROVERS_KEY, JSON.stringify(approvers));
-  } catch (e) {
+  } catch {
     // Ignore error
   }
 }
 
-export function subscribeToApprovers(
-  callback: (approvers: Approver[]) => void
-): () => void {
-  // Immediately emit current local cache (can be empty array if user deleted all)
-  callback(getLocalApprovers());
+export function setCachedApproversFromRestore(approvers: Approver[]) {
+  cachedApprovers = [...approvers];
+  saveLocalApprovers(cachedApprovers);
+}
 
-  try {
-    const q = query(collection(db, APPROVERS_COLLECTION));
-    const unsubscribe = onSnapshot(
-      q,
-      (snapshot) => {
-        const approversMap = new Map<string, Approver>();
-        snapshot.forEach((docSnap) => {
-          const a = docSnap.data() as Approver;
-          if (a && a.id) {
-            approversMap.set(a.id, a);
-          }
-        });
-
-        // Deduplicate by name & position
-        const uniqueApprovers: Approver[] = [];
-        const seen = new Set<string>();
-        for (const a of approversMap.values()) {
-          const key = `${a.name?.trim()}__${a.position?.trim()}`;
-          if (!seen.has(key)) {
-            seen.add(key);
-            uniqueApprovers.push(a);
-          }
-        }
-
-        saveLocalApprovers(uniqueApprovers);
-        callback(uniqueApprovers);
-      },
-      (error) => {
-        console.warn('Firestore approvers subscription notice, using local cache:', error);
-        callback(getLocalApprovers());
-      }
-    );
-
-    return unsubscribe;
-  } catch (err) {
-    console.warn('Failed to attach approvers listener, using local cache:', err);
-    return () => {};
+/**
+ * One-shot fetch of approvers using getDocs with in-memory cache.
+ */
+export async function fetchApprovers(forceRefresh = false): Promise<Approver[]> {
+  if (!forceRefresh && cachedApprovers !== null) {
+    return cachedApprovers;
   }
+  if (!forceRefresh && approversFetchInFlight) {
+    return approversFetchInFlight;
+  }
+
+  approversFetchInFlight = (async () => {
+    try {
+      const snapshot = await getDocs(query(collection(db, APPROVERS_COLLECTION)));
+      const approversMap = new Map<string, Approver>();
+      snapshot.forEach((docSnap) => {
+        const a = docSnap.data() as Approver;
+        if (a && a.id) {
+          approversMap.set(a.id, a);
+        }
+      });
+
+      const uniqueApprovers: Approver[] = [];
+      const seen = new Set<string>();
+      for (const a of approversMap.values()) {
+        const key = `${a.name?.trim()}__${a.position?.trim()}`;
+        if (!seen.has(key)) {
+          seen.add(key);
+          uniqueApprovers.push(a);
+        }
+      }
+
+      cachedApprovers = uniqueApprovers;
+      saveLocalApprovers(uniqueApprovers);
+      return uniqueApprovers;
+    } catch (error) {
+      console.warn('Firestore fetchApprovers fallback to local cache:', error);
+      const local = getLocalApprovers();
+      cachedApprovers = local;
+      return local;
+    } finally {
+      approversFetchInFlight = null;
+    }
+  })();
+
+  return approversFetchInFlight;
 }
 
 export async function addApprover(
@@ -100,10 +111,12 @@ export async function addApprover(
     addedBy: operator.email,
   };
 
-  const current = getLocalApprovers().filter(
+  const base = cachedApprovers ?? getLocalApprovers();
+  const current = base.filter(
     (a) => !(a.name.trim() === data.name.trim() && a.position.trim() === data.position.trim())
   );
   current.push(data);
+  cachedApprovers = current;
   saveLocalApprovers(current);
 
   try {
@@ -129,18 +142,17 @@ export async function removeApprover(
   approverId: string,
   approverName: string
 ): Promise<void> {
-  // 1. Remove from local storage immediately
-  const current = getLocalApprovers().filter((a) => a.id !== approverId);
+  const base = cachedApprovers ?? getLocalApprovers();
+  const current = base.filter((a) => a.id !== approverId);
+  cachedApprovers = current;
   saveLocalApprovers(current);
 
-  // 2. Remove from Firestore
   try {
     await deleteDoc(doc(db, APPROVERS_COLLECTION, approverId));
   } catch (error) {
     console.warn('Firestore removeApprover notice:', error);
   }
 
-  // 3. Record in Audit Log
   await createAuditLog(
     operator,
     '대여 승인자 삭제',

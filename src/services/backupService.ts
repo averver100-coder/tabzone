@@ -4,7 +4,6 @@ import {
   doc,
   getDocs,
   limit,
-  onSnapshot,
   orderBy,
   query,
   setDoc,
@@ -53,8 +52,20 @@ const LOCAL_TEACHERS_KEY = 'tabzone_teachers_cache';
 const LOCAL_APPROVERS_KEY = 'tabzone_approvers_cache';
 
 let isAutoBackupInFlight = false;
+let cachedBackups: BackupRecord[] | null = null;
+let backupsFetchInFlight: Promise<BackupRecord[]> | null = null;
 
+// Local-only in-memory subscribers (zero Firestore onSnapshot listeners)
 const backupListeners = new Set<(backups: BackupRecord[]) => void>();
+
+export function addBackupsLocalListener(
+  callback: (backups: BackupRecord[]) => void
+): () => void {
+  backupListeners.add(callback);
+  return () => {
+    backupListeners.delete(callback);
+  };
+}
 
 function stripUndefinedDeep<T>(value: T): T {
   if (Array.isArray(value)) {
@@ -92,7 +103,7 @@ function writeLocalJson(key: string, value: unknown) {
   }
 }
 
-function getLocalBackups(): BackupRecord[] {
+export function getLocalBackups(): BackupRecord[] {
   const list = readLocalJson<BackupRecord[]>(LOCAL_STORAGE_BACKUPS_KEY, []);
   return sortBackupsDesc(Array.isArray(list) ? list : []);
 }
@@ -115,6 +126,7 @@ function sortBackupsDesc(list: BackupRecord[]): BackupRecord[] {
 
 function notifyAllBackups(backups: BackupRecord[]) {
   const sorted = sortBackupsDesc(backups);
+  cachedBackups = sorted;
   saveLocalBackups(sorted);
   backupListeners.forEach((listener) => {
     try {
@@ -151,81 +163,48 @@ function ensureBuiltinAdminsList(list: WhitelistUser[]): WhitelistUser[] {
 }
 
 /**
- * Subscribe to backups list in real-time with local cache fallback
+ * One-shot fetch of backups from Firestore using getDocs + limit(30) with in-memory cache.
+ * Replaces real-time onSnapshot to prevent repeated reads when opening/closing tabs.
  */
-export function subscribeToBackups(
-  callback: (backups: BackupRecord[]) => void
-): () => void {
-  backupListeners.add(callback);
-  callback(getLocalBackups());
-
-  let unsubscribeFirestore = () => {};
-  try {
-    const q = query(
-      collection(db, BACKUPS_COLLECTION),
-      orderBy('createdAt', 'desc'),
-      limit(50)
-    );
-
-    unsubscribeFirestore = onSnapshot(
-      q,
-      (snapshot) => {
-        const list: BackupRecord[] = [];
-        snapshot.forEach((docSnap) => {
-          const item = docSnap.data() as BackupRecord;
-          if (item && item.id) {
-            list.push({
-              ...item,
-              backupType: item.backupType === 'manual' ? 'manual' : 'auto',
-            });
-          }
-        });
-        notifyAllBackups(list);
-      },
-      (error) => {
-        console.warn('Firestore backups subscription notice, using local cache:', error);
-        callback(getLocalBackups());
-      }
-    );
-  } catch (err) {
-    console.warn('Failed to attach backups listener, using local cache:', err);
+export async function fetchBackups(forceRefresh = false): Promise<BackupRecord[]> {
+  if (!forceRefresh && cachedBackups !== null) {
+    return cachedBackups;
+  }
+  if (!forceRefresh && backupsFetchInFlight) {
+    return backupsFetchInFlight;
   }
 
-  return () => {
-    backupListeners.delete(callback);
-    unsubscribeFirestore();
-  };
-}
+  backupsFetchInFlight = (async () => {
+    try {
+      const q = query(
+        collection(db, BACKUPS_COLLECTION),
+        orderBy('createdAt', 'desc'),
+        limit(30)
+      );
+      const snap = await getDocs(q);
+      const list: BackupRecord[] = [];
+      snap.forEach((docSnap) => {
+        const item = docSnap.data() as BackupRecord;
+        if (item && item.id) {
+          list.push({
+            ...item,
+            backupType: item.backupType === 'manual' ? 'manual' : 'auto',
+          });
+        }
+      });
+      notifyAllBackups(list);
+      return sortBackupsDesc(list);
+    } catch (error) {
+      console.warn('fetchBackups Firestore fallback to local cache:', error);
+      const local = getLocalBackups();
+      notifyAllBackups(local);
+      return local;
+    } finally {
+      backupsFetchInFlight = null;
+    }
+  })();
 
-/**
- * Manually fetch latest backups from Firestore
- */
-export async function fetchBackups(): Promise<BackupRecord[]> {
-  try {
-    const q = query(
-      collection(db, BACKUPS_COLLECTION),
-      orderBy('createdAt', 'desc'),
-      limit(50)
-    );
-    const snap = await getDocs(q);
-    const list: BackupRecord[] = [];
-    snap.forEach((docSnap) => {
-      const item = docSnap.data() as BackupRecord;
-      if (item && item.id) {
-        list.push({
-          ...item,
-          backupType: item.backupType === 'manual' ? 'manual' : 'auto',
-        });
-      }
-    });
-    notifyAllBackups(list);
-    return sortBackupsDesc(list);
-  } catch (error) {
-    console.warn('fetchBackups Firestore fallback to local cache:', error);
-    const local = getLocalBackups();
-    notifyAllBackups(local);
-    return local;
-  }
+  return backupsFetchInFlight;
 }
 
 /**

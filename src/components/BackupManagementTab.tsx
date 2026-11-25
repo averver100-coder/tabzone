@@ -24,12 +24,13 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { APP_VERSION } from '../lib/appVersion';
 import { SUPER_ADMIN_EMAIL } from '../services/authService';
 import {
+  addBackupsLocalListener,
   backupData,
   deleteBackupSnapshot,
   exportBackupPayloadToExcel,
   fetchBackups,
+  getLocalBackups,
   restoreFromBackup,
-  subscribeToBackups,
 } from '../services/backupService';
 import {
   Approver,
@@ -45,6 +46,7 @@ interface BackupManagementTabProps {
   currentUser?: AuthUser | null;
   devices: TabletDevice[];
   rentals: Rental[];
+  totalRentalsCount?: number;
   whitelistUsers: WhitelistUser[];
   teachers: Teacher[];
   approvers: Approver[];
@@ -79,13 +81,14 @@ export const BackupManagementTab: React.FC<BackupManagementTabProps> = ({
   currentUser,
   devices,
   rentals,
+  totalRentalsCount,
   whitelistUsers,
   teachers,
   approvers,
   auditLogsCount,
   onStatusMessage,
 }) => {
-  const [backups, setBackups] = useState<BackupRecord[]>([]);
+  const [backups, setBackups] = useState<BackupRecord[]>(() => getLocalBackups());
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [isCreatingManual, setIsCreatingManual] = useState(false);
   const [deletingBackupId, setDeletingBackupId] = useState<string | null>(null);
@@ -105,10 +108,22 @@ export const BackupManagementTab: React.FC<BackupManagementTabProps> = ({
   );
 
   useEffect(() => {
-    const unsub = subscribeToBackups((list) => {
-      setBackups(list);
+    let isMounted = true;
+    const unsubLocal = addBackupsLocalListener((list) => {
+      if (isMounted) setBackups(list);
     });
-    return () => unsub();
+
+    // Cached one-shot fetch (reuses memory cache on tab switch; 0 duplicate reads)
+    fetchBackups(false)
+      .then((list) => {
+        if (isMounted) setBackups(list);
+      })
+      .catch(() => {});
+
+    return () => {
+      isMounted = false;
+      unsubLocal();
+    };
   }, []);
 
   // Strictly separate backups into two distinct lists by backupType
@@ -139,7 +154,7 @@ export const BackupManagementTab: React.FC<BackupManagementTabProps> = ({
   const handleRefresh = async () => {
     setIsRefreshing(true);
     try {
-      const list = await fetchBackups();
+      const list = await fetchBackups(true);
       setBackups(list);
       onStatusMessage({
         type: 'success',
@@ -530,7 +545,7 @@ export const BackupManagementTab: React.FC<BackupManagementTabProps> = ({
               </div>
               <div className="mt-1 flex items-baseline gap-1">
                 <span className="text-xl sm:text-2xl font-black text-white">
-                  {rentals.length}
+                  {typeof totalRentalsCount === 'number' ? totalRentalsCount : rentals.length}
                 </span>
                 <span className="text-xs text-slate-400 font-semibold">건</span>
               </div>

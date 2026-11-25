@@ -29,6 +29,17 @@ import { WeeklyRentalChart } from './WeeklyRentalChart';
 interface RentalListProps {
   rentals: Rental[];
   approvers: Approver[];
+  summaryCounts?: {
+    activeCount: number;
+    returnedCount: number;
+    totalCount: number;
+  };
+  onTabChange?: (tab: 'active' | 'returned' | 'all') => void;
+  isLoadingReturned?: boolean;
+  isLoadingMoreReturned?: boolean;
+  hasMoreReturned?: boolean;
+  onLoadMoreReturned?: () => Promise<void> | void;
+  onOpenReturnModal?: () => void;
 
   onReturn: (
     rental: Rental,
@@ -40,6 +51,13 @@ interface RentalListProps {
 export const RentalList: React.FC<RentalListProps> = ({
   rentals,
   approvers,
+  summaryCounts,
+  onTabChange,
+  isLoadingReturned = false,
+  isLoadingMoreReturned = false,
+  hasMoreReturned = false,
+  onLoadMoreReturned,
+  onOpenReturnModal,
 
   onReturn,
   returningId,
@@ -50,6 +68,11 @@ export const RentalList: React.FC<RentalListProps> = ({
   const [returnTargetRental, setReturnTargetRental] = useState<Rental | null>(null);
   const [recentlyReturnedIds, setRecentlyReturnedIds] = useState<Set<string>>(new Set());
   const [expandedReturnIds, setExpandedReturnIds] = useState<Set<string>>(new Set());
+
+  const handleSelectTab = (tab: 'active' | 'returned' | 'all') => {
+    setActiveTab(tab);
+    onTabChange?.(tab);
+  };
 
   const toggleReturnDetails = (id: string) => {
     setExpandedReturnIds((prev) => {
@@ -81,11 +104,11 @@ export const RentalList: React.FC<RentalListProps> = ({
       });
     }, 12000);
   };
-  const [visibleCount, setVisibleCount] = useState<number>(5);
+  const [visibleCount, setVisibleCount] = useState<number>(30);
 
-  // Reset to 5 when active tab, storage filter, or search query changes
+  // Reset display window when active tab, storage filter, or search query changes
   useEffect(() => {
-    setVisibleCount(5);
+    setVisibleCount(activeTab === 'active' ? 10 : 30);
   }, [activeTab, filterCart, searchQuery]);
 
   // 1. Query-matched rentals (Cart + Search Query)
@@ -127,7 +150,15 @@ export const RentalList: React.FC<RentalListProps> = ({
   });
 
   const activeRentalsCount = rentals.filter((r) => r.status === '대여 중').length;
-  const returnedRentalsCount = rentals.filter((r) => r.status === '반납 완료').length;
+  const loadedReturnedCount = rentals.filter((r) => r.status === '반납 완료').length;
+  const returnedRentalsCount =
+    summaryCounts && typeof summaryCounts.returnedCount === 'number'
+      ? Math.max(summaryCounts.returnedCount, loadedReturnedCount)
+      : loadedReturnedCount;
+  const totalRentalsCount =
+    summaryCounts && typeof summaryCounts.totalCount === 'number'
+      ? Math.max(summaryCounts.totalCount, activeRentalsCount + returnedRentalsCount)
+      : activeRentalsCount + returnedRentalsCount;
 
   const formatCompactDateTime = (isoString?: string | null) => {
     if (!isoString) return '';
@@ -169,7 +200,7 @@ export const RentalList: React.FC<RentalListProps> = ({
         <div className="flex items-center gap-1 p-0.5 bg-slate-100/90 rounded-lg border border-slate-200 select-none shrink-0">
           <button
             type="button"
-            onClick={() => setActiveTab('active')}
+            onClick={() => handleSelectTab('active')}
             className={`h-7.5 sm:h-8 px-3 rounded-md text-xs font-bold transition active:scale-95 cursor-pointer flex items-center gap-1.5 whitespace-nowrap ${
               activeTab === 'active'
                 ? 'bg-blue-600 text-white shadow-2xs'
@@ -188,7 +219,7 @@ export const RentalList: React.FC<RentalListProps> = ({
 
           <button
             type="button"
-            onClick={() => setActiveTab('returned')}
+            onClick={() => handleSelectTab('returned')}
             className={`h-7.5 sm:h-8 px-3 rounded-md text-xs font-bold transition active:scale-95 cursor-pointer flex items-center gap-1.5 whitespace-nowrap ${
               activeTab === 'returned'
                 ? 'bg-slate-800 text-white shadow-2xs'
@@ -207,14 +238,14 @@ export const RentalList: React.FC<RentalListProps> = ({
 
           <button
             type="button"
-            onClick={() => setActiveTab('all')}
+            onClick={() => handleSelectTab('all')}
             className={`h-7.5 sm:h-8 px-3 rounded-md text-xs font-bold transition active:scale-95 cursor-pointer whitespace-nowrap ${
               activeTab === 'all'
                 ? 'bg-slate-800 text-white shadow-2xs'
                 : 'text-slate-600 hover:text-slate-900'
             }`}
           >
-            전체 ({searchQuery.trim() ? matchedTotalCount : rentals.length})
+            전체 ({searchQuery.trim() ? matchedTotalCount : totalRentalsCount})
           </button>
         </div>
       </div>
@@ -296,7 +327,7 @@ export const RentalList: React.FC<RentalListProps> = ({
           </div>
           <button
             type="button"
-            onClick={() => setActiveTab('returned')}
+            onClick={() => handleSelectTab('returned')}
             className="px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 active:scale-95 text-white font-bold text-xs shadow-xs transition cursor-pointer whitespace-nowrap self-end sm:self-auto"
           >
             과거 반납 이력 보기 ({matchedReturnedCount}건) →
@@ -306,7 +337,14 @@ export const RentalList: React.FC<RentalListProps> = ({
 
       {/* Rentals List Content - Structured single-row presentation */}
       <div className="divide-y divide-slate-100">
-        {filteredRentals.length === 0 ? (
+        {isLoadingReturned && activeTab !== 'active' && filteredRentals.length === 0 ? (
+          <div className="py-12 px-4 text-center text-slate-500 space-y-2">
+            <Loader2 className="w-6 h-6 animate-spin text-blue-600 mx-auto" />
+            <p className="text-xs sm:text-sm font-bold text-slate-600">
+              최근 반납 이력 30건을 불러오는 중입니다...
+            </p>
+          </div>
+        ) : filteredRentals.length === 0 ? (
           <div className="py-12 px-4 text-center text-slate-400 space-y-3">
             <div className="w-12 h-12 rounded-2xl bg-slate-100 flex items-center justify-center mx-auto text-slate-400 shadow-2xs">
               <Search className="w-6 h-6 stroke-1.5 text-slate-400" />
@@ -331,7 +369,7 @@ export const RentalList: React.FC<RentalListProps> = ({
                 {activeTab !== 'all' && matchedTotalCount > 0 && (
                   <button
                     type="button"
-                    onClick={() => setActiveTab('all')}
+                    onClick={() => handleSelectTab('all')}
                     className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 active:scale-95 text-white font-bold text-xs shadow-xs transition cursor-pointer"
                   >
                     전체 탭에서 보기 ({matchedTotalCount}건)
@@ -491,7 +529,10 @@ export const RentalList: React.FC<RentalListProps> = ({
                         <button
                           type="button"
                           disabled={returningId === rental.id}
-                          onClick={() => setReturnTargetRental(rental)}
+                          onClick={() => {
+                            onOpenReturnModal?.();
+                            setReturnTargetRental(rental);
+                          }}
                           className="h-8.5 sm:h-9 px-3.5 sm:px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 active:scale-95 disabled:bg-slate-300 text-white text-xs font-bold shadow-xs shadow-emerald-600/20 flex items-center gap-1.5 transition cursor-pointer"
                         >
                           {returningId === rental.id ? (
@@ -600,16 +641,45 @@ export const RentalList: React.FC<RentalListProps> = ({
         )}
       </div>
 
-      {/* [더보기] Button for 10 more records */}
-      {visibleCount < filteredRentals.length && (
+      {/* [더 보기] Button: reveals local items or fetches next 30 returned records from Firestore */}
+      {(visibleCount < filteredRentals.length ||
+        ((activeTab === 'returned' || activeTab === 'all') && hasMoreReturned && Boolean(onLoadMoreReturned))) && (
         <div className="p-3 text-center border-t border-slate-100 bg-slate-50/50">
           <button
             type="button"
-            onClick={() => setVisibleCount((prev) => prev + 10)}
-            className="px-5 py-2 rounded-xl bg-white border border-slate-300 text-slate-700 font-bold text-xs hover:bg-slate-100 active:scale-95 transition shadow-2xs flex items-center gap-1.5 mx-auto cursor-pointer"
+            disabled={isLoadingMoreReturned}
+            onClick={async () => {
+              if (visibleCount < filteredRentals.length) {
+                setVisibleCount((prev) => prev + 30);
+                return;
+              }
+              if (onLoadMoreReturned) {
+                await onLoadMoreReturned();
+                setVisibleCount((prev) => prev + 30);
+              }
+            }}
+            className="px-5 py-2 rounded-xl bg-white border border-slate-300 text-slate-700 font-bold text-xs hover:bg-slate-100 active:scale-95 transition shadow-2xs flex items-center gap-1.5 mx-auto cursor-pointer disabled:opacity-60"
           >
-            <span>[더보기] 대여 내역 추가 10건 보기 ({Math.min(visibleCount, filteredRentals.length)} / {filteredRentals.length})</span>
-            <ChevronDown className="w-3.5 h-3.5" />
+            {isLoadingMoreReturned ? (
+              <>
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-600" />
+                <span>과거 이력 30건 추가 로딩 중...</span>
+              </>
+            ) : visibleCount < filteredRentals.length ? (
+              <>
+                <span>
+                  [더 보기] 대여 내역 추가 보기 ({Math.min(visibleCount, filteredRentals.length)} / {filteredRentals.length})
+                </span>
+                <ChevronDown className="w-3.5 h-3.5" />
+              </>
+            ) : (
+              <>
+                <span>
+                  [더 보기] 과거 반납 이력 30건 더 불러오기 (현재 {loadedReturnedCount}건 / 전체 {returnedRentalsCount}건)
+                </span>
+                <ChevronDown className="w-3.5 h-3.5" />
+              </>
+            )}
           </button>
         </div>
       )}

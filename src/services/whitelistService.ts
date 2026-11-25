@@ -3,8 +3,6 @@ import {
   deleteDoc,
   doc,
   getDocs,
-  onSnapshot,
-  orderBy,
   query,
   setDoc,
 } from 'firebase/firestore';
@@ -17,89 +15,96 @@ import { triggerAutoBackupIfNeeded } from './backupService';
 const WHITELIST_COLLECTION = 'whitelist';
 const LOCAL_STORAGE_WHITELIST_KEY = 'tabzone_whitelist_cache';
 
+// In-memory cache & deduplication (zero onSnapshot listeners)
+let cachedWhitelist: WhitelistUser[] | null = null;
+let whitelistFetchInFlight: Promise<WhitelistUser[]> | null = null;
+
 export function getDocIdForEmail(email: string): string {
   return email.trim().toLowerCase().replace(/[^a-zA-Z0-9]/g, '_');
 }
 
-// Local cache helper
-function getLocalWhitelist(): WhitelistUser[] {
+function ensureAdmins(list: WhitelistUser[]): WhitelistUser[] {
+  const result = [...list];
+  BUILTIN_ADMIN_EMAILS.forEach((adminEmail) => {
+    const exists = result.some(
+      (u) => u.email.toLowerCase() === adminEmail.toLowerCase()
+    );
+    if (!exists) {
+      const isSuper = adminEmail.toLowerCase() === SUPER_ADMIN_EMAIL.toLowerCase();
+      result.unshift({
+        email: adminEmail,
+        name: isSuper ? '슈퍼관리자 (교육정보부)' : '에듀테크 총괄관리자 (상일미디어고)',
+        role: 'superadmin',
+        department: '교육정보부 총괄',
+        createdAt: new Date().toISOString(),
+        addedBy: '시스템 영구 보존',
+      });
+    }
+  });
+  return result;
+}
+
+export function getLocalWhitelist(): WhitelistUser[] {
   try {
     const raw = localStorage.getItem(LOCAL_STORAGE_WHITELIST_KEY);
-    if (raw) return JSON.parse(raw);
-  } catch (e) {
+    if (raw) return ensureAdmins(JSON.parse(raw));
+  } catch {
     // Ignore parse errors
   }
-  return [];
+  return ensureAdmins([]);
 }
 
 function saveLocalWhitelist(users: WhitelistUser[]) {
   try {
     localStorage.setItem(LOCAL_STORAGE_WHITELIST_KEY, JSON.stringify(users));
-  } catch (e) {
+  } catch {
     // Ignore storage errors
   }
 }
 
+export function setCachedWhitelistFromRestore(users: WhitelistUser[]) {
+  const finalList = ensureAdmins(users);
+  cachedWhitelist = finalList;
+  saveLocalWhitelist(finalList);
+}
+
 /**
- * Subscribe to whitelist in real-time with local storage fallback
+ * One-shot fetch of whitelist using getDocs with in-memory cache.
+ * Called lazily when Master Management modal is opened (not on kiosk boot).
  */
-export function subscribeToWhitelist(
-  callback: (users: WhitelistUser[]) => void
-): () => void {
-  // 1. Immediately emit cached data so UI is never blank
-  const cached = getLocalWhitelist();
-  const ensureAdmins = (list: WhitelistUser[]): WhitelistUser[] => {
-    const result = [...list];
-    BUILTIN_ADMIN_EMAILS.forEach((adminEmail) => {
-      const exists = result.some(
-        (u) => u.email.toLowerCase() === adminEmail.toLowerCase()
-      );
-      if (!exists) {
-        const isSuper = adminEmail.toLowerCase() === SUPER_ADMIN_EMAIL.toLowerCase();
-        result.unshift({
-          email: adminEmail,
-          name: isSuper ? '슈퍼관리자 (교육정보부)' : '에듀테크 총괄관리자 (상일미디어고)',
-          role: 'superadmin',
-          department: '교육정보부 총괄',
-          createdAt: new Date().toISOString(),
-          addedBy: '시스템 영구 보존',
-        });
-      }
-    });
-    return result;
-  };
-
-  callback(ensureAdmins(cached));
-
-  // 2. Real-time Firestore subscription
-  try {
-    const q = query(collection(db, WHITELIST_COLLECTION));
-    const unsubscribe = onSnapshot(
-      q,
-      (snapshot) => {
-        const users: WhitelistUser[] = [];
-        snapshot.forEach((docSnap) => {
-          users.push(docSnap.data() as WhitelistUser);
-        });
-
-        // Sort descending by createdAt
-        users.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
-
-        const finalList = ensureAdmins(users);
-        saveLocalWhitelist(finalList);
-        callback(finalList);
-      },
-      (error) => {
-        console.warn('Firestore whitelist subscription notice, using local cache:', error);
-        callback(ensureAdmins(getLocalWhitelist()));
-      }
-    );
-
-    return unsubscribe;
-  } catch (err) {
-    console.warn('Failed to attach whitelist listener, using local cache:', err);
-    return () => {};
+export async function fetchWhitelist(forceRefresh = false): Promise<WhitelistUser[]> {
+  if (!forceRefresh && cachedWhitelist !== null) {
+    return cachedWhitelist;
   }
+  if (!forceRefresh && whitelistFetchInFlight) {
+    return whitelistFetchInFlight;
+  }
+
+  whitelistFetchInFlight = (async () => {
+    try {
+      const snapshot = await getDocs(query(collection(db, WHITELIST_COLLECTION)));
+      const users: WhitelistUser[] = [];
+      snapshot.forEach((docSnap) => {
+        users.push(docSnap.data() as WhitelistUser);
+      });
+
+      users.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+
+      const finalList = ensureAdmins(users);
+      cachedWhitelist = finalList;
+      saveLocalWhitelist(finalList);
+      return finalList;
+    } catch (error) {
+      console.warn('Firestore fetchWhitelist fallback to local cache:', error);
+      const local = getLocalWhitelist();
+      cachedWhitelist = local;
+      return local;
+    } finally {
+      whitelistFetchInFlight = null;
+    }
+  })();
+
+  return whitelistFetchInFlight;
 }
 
 /**
@@ -127,21 +132,21 @@ export async function addWhitelistUser(
     addedBy: operator.email,
   };
 
-  // Immediate local update so user sees it instantly
-  const currentLocal = getLocalWhitelist().filter(
+  const base = cachedWhitelist ?? getLocalWhitelist();
+  const currentLocal = base.filter(
     (u) => u.email.toLowerCase() !== normalizedEmail
   );
   currentLocal.unshift(userData);
-  saveLocalWhitelist(currentLocal);
+  const finalList = ensureAdmins(currentLocal);
+  cachedWhitelist = finalList;
+  saveLocalWhitelist(finalList);
 
-  // Firestore sync
   try {
     await setDoc(docRef, userData);
   } catch (error) {
     console.warn('Firestore setDoc notice for whitelist, stored in local cache:', error);
   }
 
-  // Record Audit Log
   await createAuditLog(
     operator,
     '화이트리스트 등록',
@@ -161,7 +166,6 @@ export async function removeWhitelistUser(
 ): Promise<void> {
   const normalizedEmail = emailToRemove.trim().toLowerCase();
 
-  // Protect Built-in Admins permanently
   if (isBuiltinAdmin(normalizedEmail)) {
     throw new Error('기본 시스템 관리자 계정은 시스템 보안을 위해 삭제할 수 없습니다.');
   }
@@ -169,10 +173,11 @@ export async function removeWhitelistUser(
   const docId = getDocIdForEmail(normalizedEmail);
   const docRef = doc(db, WHITELIST_COLLECTION, docId);
 
-  // Immediate local update
-  const updatedLocal = getLocalWhitelist().filter(
-    (u) => u.email.toLowerCase() !== normalizedEmail
+  const base = cachedWhitelist ?? getLocalWhitelist();
+  const updatedLocal = ensureAdmins(
+    base.filter((u) => u.email.toLowerCase() !== normalizedEmail)
   );
+  cachedWhitelist = updatedLocal;
   saveLocalWhitelist(updatedLocal);
 
   try {
@@ -181,7 +186,6 @@ export async function removeWhitelistUser(
     console.warn('Firestore deleteDoc notice for whitelist, updated in local cache:', error);
   }
 
-  // Record Audit Log
   await createAuditLog(
     operator,
     '화이트리스트 삭제',

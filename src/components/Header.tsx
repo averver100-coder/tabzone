@@ -5,6 +5,7 @@ import {
   LogOut,
   Maximize2,
   Minimize2,
+  RefreshCw,
   ShieldCheck,
   UserCheck,
 } from 'lucide-react';
@@ -20,6 +21,8 @@ interface HeaderProps {
   onOpenAuditLogs: () => void;
   onLogout: () => void;
   onTriggerScreensaver?: () => void;
+  onRefresh?: () => void | Promise<void>;
+  isRefreshing?: boolean;
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -29,6 +32,8 @@ export const Header: React.FC<HeaderProps> = ({
   onOpenAuditLogs,
   onLogout,
   onTriggerScreensaver,
+  onRefresh,
+  isRefreshing = false,
 }) => {
   const [currentTime, setCurrentTime] = useState<string>('');
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -127,6 +132,23 @@ export const Header: React.FC<HeaderProps> = ({
         <div className="flex flex-wrap items-center justify-end gap-1.5 sm:gap-2 min-w-0 max-w-full ml-auto">
           {/* Hide PWA install button in fullscreen / kiosk mode */}
           {!isFullscreen && <PWAInstallButton />}
+
+          {/* Manual Refresh Button (On-demand Firestore sync without real-time listeners) */}
+          {onRefresh && (
+            <button
+              type="button"
+              onClick={onRefresh}
+              disabled={isRefreshing}
+              className="flex items-center gap-1.5 h-10 sm:h-11 px-2.5 sm:px-3 rounded-2xl bg-blue-50 hover:bg-blue-100 active:scale-95 text-blue-700 text-xs font-bold border border-blue-200 transition cursor-pointer shadow-xs shrink-0 whitespace-nowrap disabled:opacity-60"
+              title="최신 대여·반납 현황 새로고침"
+              aria-label="새로고침"
+            >
+              <RefreshCw
+                className={`w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0 ${isRefreshing ? 'animate-spin' : ''}`}
+              />
+              <span className="whitespace-nowrap">새로고침</span>
+            </button>
+          )}
 
           {/* Fullscreen kiosk button */}
           <button

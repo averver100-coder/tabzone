@@ -302,10 +302,25 @@ export async function signOutUser(): Promise<void> {
   }
 }
 
+let builtinAdminsVerifiedInSession = false;
+const BUILTIN_ADMINS_VERIFIED_KEY = 'tabzone_builtin_admins_verified_v1';
+
 /**
- * Ensure Built-in Admin entries exist in whitelist collection
+ * Ensure Built-in Admin entries exist in whitelist collection (guarded to avoid repeated reads)
  */
 export async function ensureBuiltinAdminsInDb(): Promise<void> {
+  if (builtinAdminsVerifiedInSession) return;
+  try {
+    if (typeof window !== 'undefined' && localStorage.getItem(BUILTIN_ADMINS_VERIFIED_KEY) === '1') {
+      builtinAdminsVerifiedInSession = true;
+      return;
+    }
+  } catch {
+    // Ignore storage error
+  }
+
+  builtinAdminsVerifiedInSession = true;
+
   const admins = [
     {
       email: SUPER_ADMIN_EMAIL,
@@ -321,6 +336,7 @@ export async function ensureBuiltinAdminsInDb(): Promise<void> {
     },
   ];
 
+  let allSucceeded = true;
   for (const admin of admins) {
     try {
       const docId = admin.email.replace(/[^a-zA-Z0-9]/g, '_');
@@ -337,8 +353,19 @@ export async function ensureBuiltinAdminsInDb(): Promise<void> {
         });
       }
     } catch (error) {
+      allSucceeded = false;
       console.warn('Admin bootstrap check notice for', admin.email, error);
     }
+  }
+
+  if (allSucceeded) {
+    try {
+      localStorage.setItem(BUILTIN_ADMINS_VERIFIED_KEY, '1');
+    } catch {
+      // Ignore
+    }
+  } else {
+    builtinAdminsVerifiedInSession = false;
   }
 }
 

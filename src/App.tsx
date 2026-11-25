@@ -20,7 +20,7 @@ import {
   Tablet,
   Users,
 } from 'lucide-react';
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { APP_VERSION, isNewerVersion } from './lib/appVersion';
 import { playRentalSuccessSound, playReturnSuccessSound } from './utils/sound';
 import { AdminAnalyticsModal } from './components/AdminAnalyticsModal';
@@ -38,10 +38,17 @@ import { useIdleTimer } from './hooks/useIdleTimer';
 import { auth, testFirestoreConnection } from './lib/firebase';
 import {
   addApprover,
+  fetchApprovers,
+  getLocalApprovers,
   removeApprover,
-  subscribeToApprovers,
+  setCachedApproversFromRestore,
 } from './services/approverService';
-import { subscribeToAuditLogs } from './services/auditService';
+import {
+  addAuditLogsLocalListener,
+  fetchAuditLogs,
+  fetchAuditLogsCount,
+  getLocalAuditLogs,
+} from './services/auditService';
 import {
   AuthErrorInfo,
   checkRedirectAuth,
@@ -62,29 +69,43 @@ import {
   calculateCartCapacities,
   createRental,
   deleteRentalRecord,
+  fetchActiveRentals,
+  fetchInitialReturnedRentals,
+  fetchMoreReturnedRentals,
+  fetchRentalSummaryCounts,
+  getCachedCombinedRentals,
+  getHasMoreReturnedRentals,
+  getLocalRentals,
   getRecommendedCart,
+  isReturnedHistoryLoaded,
+  RentalSummaryCounts,
   RentalUpdateInput,
+  RETURNED_HISTORY_PAGE_SIZE,
   returnRental,
-  subscribeToRentals,
+  setCachedRentalsFromRestore,
   updateRentalRecord,
 } from './services/rentalService';
 import {
-  DEFAULT_OPERATING_HOURS,
-} from './services/settingsService';
-import {
   addTeacher,
   compareTeachers,
+  fetchTeachers,
+  getLocalTeachers,
   removeTeacher,
-  subscribeToTeachers,
+  setCachedTeachersFromRestore,
 } from './services/teacherService';
 import {
   addWhitelistUser,
+  fetchWhitelist,
+  getLocalWhitelist,
   removeWhitelistUser,
-  subscribeToWhitelist,
+  setCachedWhitelistFromRestore,
 } from './services/whitelistService';
 import {
+  addDevicesLocalListener,
   compareDevices,
-  subscribeToDevices,
+  fetchDevices,
+  getLocalDevices,
+  setCachedDevicesFromRestore,
 } from './services/deviceService';
 import {
   Approver,
@@ -157,14 +178,37 @@ function AppContent() {
   const [authError, setAuthError] = useState<AuthErrorInfo | string | null>(null);
   const [rejectedEmail, setRejectedEmail] = useState<string | null>(null);
 
-  // App Business State
-  const [devices, setDevices] = useState<TabletDevice[]>([]);
-  const [rentals, setRentals] = useState<Rental[]>([]);
-  const [whitelistUsers, setWhitelistUsers] = useState<WhitelistUser[]>([]);
-  const [teachers, setTeachers] = useState<Teacher[]>([]);
-  const [approvers, setApprovers] = useState<Approver[]>([]);
-  const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
-  // Operating Hours State
+  // App Business State (initialized from localStorage cache; synced via one-shot getDocs)
+  const [devices, setDevices] = useState<TabletDevice[]>(() => getLocalDevices());
+  const [rentals, setRentals] = useState<Rental[]>(() =>
+    getLocalRentals().filter((r) => r.status === '대여 중')
+  );
+  const [rentalSummaryCounts, setRentalSummaryCounts] = useState<RentalSummaryCounts>(() => {
+    const local = getLocalRentals();
+    const active = local.filter((r) => r.status === '대여 중').length;
+    const returned = local.filter((r) => r.status === '반납 완료').length;
+    return { activeCount: active, returnedCount: returned, totalCount: active + returned };
+  });
+  const [isRefreshingData, setIsRefreshingData] = useState(false);
+  const [isLoadingReturned, setIsLoadingReturned] = useState(false);
+  const [isLoadingMoreReturned, setIsLoadingMoreReturned] = useState(false);
+  const [hasMoreReturned, setHasMoreReturned] = useState<boolean>(() =>
+    getHasMoreReturnedRentals()
+  );
+
+  const [whitelistUsers, setWhitelistUsers] = useState<WhitelistUser[]>(() => getLocalWhitelist());
+  const [teachers, setTeachers] = useState<Teacher[]>(() => getLocalTeachers());
+  const [approvers, setApprovers] = useState<Approver[]>(() => getLocalApprovers());
+  const [auditLogs, setAuditLogs] = useState<AuditLog[]>(() => getLocalAuditLogs());
+  const [auditLogsTotalCount, setAuditLogsTotalCount] = useState<number>(
+    () => getLocalAuditLogs().length
+  );
+  const [isLoadingAuditLogs, setIsLoadingAuditLogs] = useState(false);
+
+  const initialDataLoadedRef = useRef(false);
+  const teachersApproversLoadedRef = useRef(false);
+
+  // Modals & Action State
   const [isRentalModalOpen, setIsRentalModalOpen] = useState(false);
   const [isWhitelistModalOpen, setIsWhitelistModalOpen] = useState(false);
   const [isAuditLogsModalOpen, setIsAuditLogsModalOpen] = useState(false);
@@ -190,7 +234,6 @@ function AppContent() {
   // 1. App Startup: Connection test & SSO Restoration check
   useEffect(() => {
     testFirestoreConnection();
-    ensureBuiltinAdminsInDb().catch(() => {});
 
     // 0. SSO 마스터 쿠키 최우선 검사: 발견 시 Firebase Auth 소셜 로그인 검사 완전 건너뛰기 및 최고관리자 Mock User 주입
     const masterSsoToken = getCookie('master_sso_token');
@@ -385,58 +428,250 @@ function AppContent() {
     };
   }, []);
 
-  // 2. Real-time Subscriptions (Rentals, Whitelist, Teachers, Approvers, Audit Logs, Operating Hours)
+  // 2. Initial One-Shot Fetch (Essential Kiosk Data ONLY: active rentals + devices + summary counts)
+  // Zero real-time onSnapshot listeners and zero periodic Firestore polling.
   useEffect(() => {
-    const unsubDevices = subscribeToDevices((deviceList) => {
+    const unsubLocalDevices = addDevicesLocalListener((deviceList) => {
       setDevices(deviceList);
     });
-
-    const unsubRentals = subscribeToRentals((data) => {
-      setRentals(data);
-    });
-
-
-    const unsubWhitelist = subscribeToWhitelist((users) => {
-      setWhitelistUsers(users);
-    });
-
-    const unsubTeachers = subscribeToTeachers((teacherList) => {
-      setTeachers(teacherList);
-    });
-
-    const unsubApprovers = subscribeToApprovers((approverList) => {
-      setApprovers(approverList);
-    });
-
-    const unsubAudit = subscribeToAuditLogs((logs) => {
+    const unsubLocalAudit = addAuditLogsLocalListener((logs) => {
       setAuditLogs(logs);
+      setAuditLogsTotalCount((prev) => Math.max(prev + 1, logs.length));
     });
+
+    if (!initialDataLoadedRef.current) {
+      initialDataLoadedRef.current = true;
+      (async () => {
+        try {
+          const [activeList, deviceList] = await Promise.all([
+            fetchActiveRentals(false),
+            fetchDevices(false),
+          ]);
+          setDevices(deviceList);
+          setRentals(getCachedCombinedRentals());
+
+          // Fetch returned/total summary counts via getCountFromServer (1 aggregation read)
+          const counts = await fetchRentalSummaryCounts(false);
+          setRentalSummaryCounts({
+            activeCount: activeList.length,
+            returnedCount: counts.returnedCount,
+            totalCount: activeList.length + counts.returnedCount,
+          });
+        } catch (err) {
+          console.warn('Initial essential kiosk fetch notice:', err);
+        }
+      })();
+    }
 
     const handleBackupRestored = (event: Event) => {
       const detail = (event as CustomEvent<BackupPayloadData>).detail;
       if (!detail) return;
       if (Array.isArray(detail.devices)) {
-        setDevices([...detail.devices].sort(compareDevices));
+        const sortedDevices = [...detail.devices].sort(compareDevices);
+        setCachedDevicesFromRestore(sortedDevices);
+        setDevices(sortedDevices);
       }
-      if (Array.isArray(detail.rentals)) setRentals(detail.rentals);
-      if (Array.isArray(detail.whitelist)) setWhitelistUsers(detail.whitelist);
+      if (Array.isArray(detail.rentals)) {
+        setCachedRentalsFromRestore(detail.rentals);
+        setRentals(getCachedCombinedRentals());
+        const activeCount = detail.rentals.filter((r) => r.status === '대여 중').length;
+        const returnedCount = detail.rentals.filter((r) => r.status === '반납 완료').length;
+        setRentalSummaryCounts({
+          activeCount,
+          returnedCount,
+          totalCount: activeCount + returnedCount,
+        });
+        setHasMoreReturned(false);
+      }
+      if (Array.isArray(detail.whitelist)) {
+        setCachedWhitelistFromRestore(detail.whitelist);
+        setWhitelistUsers(detail.whitelist);
+      }
       if (Array.isArray(detail.teachers)) {
-        setTeachers([...detail.teachers].sort(compareTeachers));
+        const sortedTeachers = [...detail.teachers].sort(compareTeachers);
+        setCachedTeachersFromRestore(sortedTeachers);
+        setTeachers(sortedTeachers);
       }
-      if (Array.isArray(detail.approvers)) setApprovers(detail.approvers);
+      if (Array.isArray(detail.approvers)) {
+        setCachedApproversFromRestore(detail.approvers);
+        setApprovers(detail.approvers);
+      }
     };
     window.addEventListener('tabzone-backup-restored', handleBackupRestored);
 
     return () => {
-      unsubDevices();
-      unsubRentals();
-      unsubWhitelist();
-      unsubTeachers();
-      unsubApprovers();
-      unsubAudit();
+      unsubLocalDevices();
+      unsubLocalAudit();
       window.removeEventListener('tabzone-backup-restored', handleBackupRestored);
     };
   }, []);
+
+  // Lazy-load helpers (in-memory cached inside each service -> 0 duplicate reads on reopen/tab switch)
+  const ensureTeachersAndApproversLoaded = useCallback(async (forceRefresh = false) => {
+    try {
+      const [teacherList, approverList] = await Promise.all([
+        fetchTeachers(forceRefresh),
+        fetchApprovers(forceRefresh),
+      ]);
+      teachersApproversLoadedRef.current = true;
+      setTeachers(teacherList);
+      setApprovers(approverList);
+    } catch (err) {
+      console.warn('Lazy fetch teachers/approvers notice:', err);
+    }
+  }, []);
+
+  const ensureApproversLoaded = useCallback(async (forceRefresh = false) => {
+    try {
+      const approverList = await fetchApprovers(forceRefresh);
+      setApprovers(approverList);
+    } catch (err) {
+      console.warn('Lazy fetch approvers notice:', err);
+    }
+  }, []);
+
+  const ensureReturnedRentalsLoaded = useCallback(async (forceRefresh = false) => {
+    if (!forceRefresh && isReturnedHistoryLoaded()) {
+      setRentals(getCachedCombinedRentals());
+      setHasMoreReturned(getHasMoreReturnedRentals());
+      return;
+    }
+    setIsLoadingReturned(true);
+    try {
+      const res = await fetchInitialReturnedRentals(RETURNED_HISTORY_PAGE_SIZE, forceRefresh);
+      setRentals(getCachedCombinedRentals());
+      setHasMoreReturned(res.hasMore);
+    } catch (err) {
+      console.warn('Lazy fetch returned rentals notice:', err);
+    } finally {
+      setIsLoadingReturned(false);
+    }
+  }, []);
+
+  const handleLoadMoreReturned = useCallback(async () => {
+    if (isLoadingMoreReturned) return;
+    setIsLoadingMoreReturned(true);
+    try {
+      const res = await fetchMoreReturnedRentals(RETURNED_HISTORY_PAGE_SIZE);
+      setRentals(getCachedCombinedRentals());
+      setHasMoreReturned(res.hasMore);
+    } catch (err) {
+      console.warn('Load more returned rentals notice:', err);
+    } finally {
+      setIsLoadingMoreReturned(false);
+    }
+  }, [isLoadingMoreReturned]);
+
+  const handleRentalTabChange = useCallback(
+    (tab: 'active' | 'returned' | 'all') => {
+      if (tab === 'returned' || tab === 'all') {
+        void ensureReturnedRentalsLoaded(false);
+      }
+    },
+    [ensureReturnedRentalsLoaded]
+  );
+
+  const handleOpenRentalModal = useCallback(() => {
+    setIsRentalModalOpen(true);
+    void ensureTeachersAndApproversLoaded(false);
+  }, [ensureTeachersAndApproversLoaded]);
+
+  const handleOpenWhitelistModal = useCallback(() => {
+    setIsWhitelistModalOpen(true);
+    void (async () => {
+      try {
+        const [users, auditCount] = await Promise.all([
+          fetchWhitelist(false),
+          fetchAuditLogsCount(false),
+          ensureTeachersAndApproversLoaded(false),
+          ensureReturnedRentalsLoaded(false),
+        ]);
+        setWhitelistUsers(users);
+        setAuditLogsTotalCount(auditCount);
+      } catch (err) {
+        console.warn('Lazy fetch master management data notice:', err);
+      }
+    })();
+  }, [ensureTeachersAndApproversLoaded, ensureReturnedRentalsLoaded]);
+
+  const handleOpenAuditLogsModal = useCallback(() => {
+    setIsAuditLogsModalOpen(true);
+    setIsLoadingAuditLogs(true);
+    void fetchAuditLogs(50, false)
+      .then((logs) => {
+        setAuditLogs(logs);
+      })
+      .finally(() => {
+        setIsLoadingAuditLogs(false);
+      });
+  }, []);
+
+  const handleRefreshAuditLogs = useCallback(async () => {
+    setIsLoadingAuditLogs(true);
+    try {
+      const [logs, count] = await Promise.all([
+        fetchAuditLogs(50, true),
+        fetchAuditLogsCount(true),
+      ]);
+      setAuditLogs(logs);
+      setAuditLogsTotalCount(count);
+    } finally {
+      setIsLoadingAuditLogs(false);
+    }
+  }, []);
+
+  const handleOpenAnalyticsModal = useCallback(() => {
+    setIsAnalyticsModalOpen(true);
+    void Promise.all([
+      ensureReturnedRentalsLoaded(false),
+      ensureTeachersAndApproversLoaded(false),
+    ]);
+  }, [ensureReturnedRentalsLoaded, ensureTeachersAndApproversLoaded]);
+
+  // Manual Refresh button handler (On-demand one-shot sync for kiosk screen)
+  const handleManualRefresh = useCallback(async () => {
+    if (isRefreshingData) return;
+    setIsRefreshingData(true);
+    try {
+      const tasks: Promise<unknown>[] = [
+        fetchActiveRentals(true),
+        fetchDevices(true),
+      ];
+      if (isReturnedHistoryLoaded()) {
+        tasks.push(fetchInitialReturnedRentals(RETURNED_HISTORY_PAGE_SIZE, true));
+      }
+      if (teachersApproversLoadedRef.current) {
+        tasks.push(fetchTeachers(true), fetchApprovers(true));
+      }
+
+      const [activeList, deviceList] = (await Promise.all(tasks)) as [
+        Rental[],
+        TabletDevice[],
+      ];
+      const counts = await fetchRentalSummaryCounts(true);
+
+      setDevices(deviceList);
+      setRentals(getCachedCombinedRentals());
+      setHasMoreReturned(getHasMoreReturnedRentals());
+      setRentalSummaryCounts({
+        activeCount: activeList.length,
+        returnedCount: counts.returnedCount,
+        totalCount: activeList.length + counts.returnedCount,
+      });
+
+      if (teachersApproversLoadedRef.current) {
+        setTeachers(getLocalTeachers());
+        setApprovers(getLocalApprovers());
+      }
+
+      showToast('🔄 최신 태블릿 대여·반납 현황을 불러왔습니다.');
+    } catch (err) {
+      console.warn('Manual refresh error:', err);
+      showToast('⚠️ 새로고침 중 일시적인 오류가 발생했습니다.');
+    } finally {
+      setIsRefreshingData(false);
+    }
+  }, [isRefreshingData]);
 
   // Post-Authentication Handler with Whitelist Verification (Identical to devicecare)
   const handlePostAuthUser = async (user: User) => {
@@ -626,6 +861,11 @@ function AppContent() {
       const newRental = await createRental(operator, data);
       playRentalSuccessSound();
       setRentals((prev) => [newRental, ...prev.filter((r) => r.id !== newRental.id)]);
+      setRentalSummaryCounts((prev) => ({
+        activeCount: prev.activeCount + 1,
+        returnedCount: prev.returnedCount,
+        totalCount: prev.totalCount + 1,
+      }));
       showToast(
         `✅ ${data.teacherName} (${data.gradeClass}) ${data.cartUsed} ${data.quantity}대 대여가 완료되었습니다!`
       );
@@ -648,20 +888,15 @@ function AppContent() {
         ? { uid: currentUser.uid, email: currentUser.email }
         : { uid: 'kiosk-return', email: 'return@tab.srider.kr' };
 
-      await returnRental(operator, rental, returnData);
+      const returnedRecord = await returnRental(operator, rental, returnData);
       setRentals((prev) =>
-        prev.map((r) =>
-          r.id === rental.id
-            ? {
-                ...r,
-                status: '반납 완료',
-                returnedAt: new Date().toISOString(),
-                returnApprover: returnData.returnApprover,
-                returnNotes: returnData.returnNotes,
-              }
-            : r
-        )
+        prev.map((r) => (r.id === rental.id ? returnedRecord : r))
       );
+      setRentalSummaryCounts((prev) => ({
+        activeCount: Math.max(0, prev.activeCount - 1),
+        returnedCount: prev.returnedCount + 1,
+        totalCount: prev.totalCount,
+      }));
       playReturnSuccessSound();
       const notePreview = returnData.returnNotes ? ` [비고: ${returnData.returnNotes}]` : '';
       showToast(
@@ -686,6 +921,19 @@ function AppContent() {
 
     const updated = await updateRentalRecord(operator, originalRental, updates);
     setRentals((prev) => prev.map((r) => (r.id === originalRental.id ? updated : r)));
+    if (originalRental.status !== updated.status) {
+      setRentalSummaryCounts((prev) => {
+        const activeDelta = updated.status === '대여 중' ? 1 : -1;
+        const returnedDelta = updated.status === '반납 완료' ? 1 : -1;
+        const nextActive = Math.max(0, prev.activeCount + activeDelta);
+        const nextReturned = Math.max(0, prev.returnedCount + returnedDelta);
+        return {
+          activeCount: nextActive,
+          returnedCount: nextReturned,
+          totalCount: nextActive + nextReturned,
+        };
+      });
+    }
     showToast(
       `✏️ [${updated.teacherName} / ${updated.gradeClass}] 대여·반납 정보가 수정되었습니다.`
     );
@@ -699,6 +947,17 @@ function AppContent() {
 
     await deleteRentalRecord(operator, rental);
     setRentals((prev) => prev.filter((r) => r.id !== rental.id));
+    setRentalSummaryCounts((prev) => {
+      const nextActive =
+        rental.status === '대여 중' ? Math.max(0, prev.activeCount - 1) : prev.activeCount;
+      const nextReturned =
+        rental.status === '반납 완료' ? Math.max(0, prev.returnedCount - 1) : prev.returnedCount;
+      return {
+        activeCount: nextActive,
+        returnedCount: nextReturned,
+        totalCount: nextActive + nextReturned,
+      };
+    });
     showToast(`🗑️ [${rental.teacherName} / ${rental.gradeClass}] 대여 기록이 삭제되었습니다.`);
   };
 
@@ -804,10 +1063,12 @@ function AppContent() {
       <Header
         currentUser={currentUser}
         onOpenLogin={() => setIsLoginModalOpen(true)}
-        onOpenWhitelist={() => setIsWhitelistModalOpen(true)}
-        onOpenAuditLogs={() => setIsAuditLogsModalOpen(true)}
+        onOpenWhitelist={handleOpenWhitelistModal}
+        onOpenAuditLogs={handleOpenAuditLogsModal}
         onLogout={handleLogout}
         onTriggerScreensaver={() => setIsIdle(true)}
+        onRefresh={handleManualRefresh}
+        isRefreshing={isRefreshingData}
       />
 
       {/* Floating Action Notice Toast */}
@@ -837,7 +1098,7 @@ function AppContent() {
                     슈퍼관리자 대여 통계 분석 대시보드
                   </h3>
                   <span className="px-2 py-0.5 rounded-full bg-purple-500/20 text-purple-200 text-[10px] font-bold border border-purple-400/30">
-                    누적 {rentals.length}건 집계
+                    누적 {Math.max(rentalSummaryCounts.totalCount, rentals.length)}건 집계
                   </span>
                 </div>
                 <p className="text-[11px] text-indigo-200 mt-0.5">
@@ -848,7 +1109,7 @@ function AppContent() {
 
             <button
               type="button"
-              onClick={() => setIsAnalyticsModalOpen(true)}
+              onClick={handleOpenAnalyticsModal}
               className="flex items-center gap-1.5 h-9 px-3.5 rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 active:scale-95 text-white font-bold text-xs shadow-md transition cursor-pointer whitespace-nowrap shrink-0"
             >
               <BarChart3 className="w-3.5 h-3.5" />
@@ -864,15 +1125,20 @@ function AppContent() {
           totalAvailable={totalAvailable}
           recommendedCart={recommendedCart}
           activeRentalsCount={activeRentals.length}
-          
-                    onOpenRentalModal={() => setIsRentalModalOpen(true)}
+          onOpenRentalModal={handleOpenRentalModal}
         />
 
-        {/* Rentals List (Real-time active rentals & returns) */}
+        {/* Rentals List (Active rentals loaded immediately; past history lazy-loaded 30 per page) */}
         <RentalList
           rentals={rentals}
           approvers={approvers}
-          
+          summaryCounts={rentalSummaryCounts}
+          onTabChange={handleRentalTabChange}
+          isLoadingReturned={isLoadingReturned}
+          isLoadingMoreReturned={isLoadingMoreReturned}
+          hasMoreReturned={hasMoreReturned}
+          onLoadMoreReturned={handleLoadMoreReturned}
+          onOpenReturnModal={() => void ensureApproversLoaded(false)}
           onReturn={handleReturnRental}
           returningId={returningId}
         />
@@ -952,7 +1218,7 @@ function AppContent() {
 
           <button
             type="button"
-            onClick={() => (currentUser ? setIsWhitelistModalOpen(true) : setIsLoginModalOpen(true))}
+            onClick={() => (currentUser ? handleOpenWhitelistModal() : setIsLoginModalOpen(true))}
             className="w-7 h-7 rounded-full bg-slate-100/70 hover:bg-slate-200/80 active:scale-95 text-slate-400 hover:text-slate-600 transition flex items-center justify-center cursor-pointer"
             title="관리자 설정 (교직원 로그인)"
             aria-label="관리자 설정"
@@ -1011,13 +1277,16 @@ function AppContent() {
         approvers={approvers}
         onAddApprover={handleAddApprover}
         onRemoveApprover={handleRemoveApprover}
-        auditLogsCount={auditLogs.length}
+        auditLogsCount={auditLogsTotalCount}
+        totalRentalsCount={Math.max(rentalSummaryCounts.totalCount, rentals.length)}
       />
 
       <AuditLogModal
         isOpen={isAuditLogsModalOpen}
         onClose={() => setIsAuditLogsModalOpen(false)}
         auditLogs={auditLogs}
+        isLoading={isLoadingAuditLogs}
+        onRefresh={handleRefreshAuditLogs}
       />
 
       {isAnalyticsModalOpen && (
@@ -1037,7 +1306,7 @@ function AppContent() {
         onWakeUp={wakeUp}
         onOpenRental={() => {
           wakeUp();
-          setIsRentalModalOpen(true);
+          handleOpenRentalModal();
         }}
         rentals={rentals}
       />

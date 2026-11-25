@@ -5,7 +5,9 @@ import {
   FileText,
   Filter,
   History,
+  Loader2,
   Mail,
+  RefreshCw,
   Search,
   Shield,
   User,
@@ -19,12 +21,16 @@ interface AuditLogModalProps {
   isOpen: boolean;
   onClose: () => void;
   auditLogs: AuditLog[];
+  isLoading?: boolean;
+  onRefresh?: () => void | Promise<void>;
 }
 
 export const AuditLogModal: React.FC<AuditLogModalProps> = ({
   isOpen,
   onClose,
   auditLogs,
+  isLoading = false,
+  onRefresh,
 }) => {
   const [search, setSearch] = useState('');
   const [filterAction, setFilterAction] = useState<string>('ALL');
@@ -104,13 +110,30 @@ export const AuditLogModal: React.FC<AuditLogModalProps> = ({
                 </option>
               ))}
             </select>
+            {onRefresh && (
+              <button
+                type="button"
+                onClick={onRefresh}
+                disabled={isLoading}
+                className="h-12 px-3.5 rounded-2xl border border-slate-300 bg-white hover:bg-slate-100 text-xs font-bold text-slate-700 flex items-center gap-1.5 shadow-xs cursor-pointer disabled:opacity-60"
+                title="최신 감사 로그 새로고침"
+              >
+                <RefreshCw className={`w-4 h-4 ${isLoading ? 'animate-spin' : ''}`} />
+                <span>새로고침</span>
+              </button>
+            )}
           </div>
         </div>
 
         {/* Logs List Table */}
         <div className="relative flex-1 min-h-0 flex flex-col">
           <div ref={scrollBodyRef} className="flex-1 overflow-y-auto p-4 divide-y divide-slate-100">
-          {filteredLogs.length === 0 ? (
+          {isLoading && auditLogs.length === 0 ? (
+            <div className="py-16 text-center text-slate-500">
+              <Loader2 className="w-7 h-7 mx-auto animate-spin text-blue-600 mb-2" />
+              <p className="text-sm font-bold text-slate-600">최근 감사 로그를 불러오는 중입니다...</p>
+            </div>
+          ) : filteredLogs.length === 0 ? (
             <div className="py-16 text-center text-slate-400">
               <FileText className="w-10 h-10 mx-auto stroke-1 text-slate-300 mb-2" />
               <p className="text-sm font-bold text-slate-600">감사 로그 내역이 없습니다.</p>

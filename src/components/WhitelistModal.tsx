@@ -60,6 +60,7 @@ interface WhitelistModalProps {
   onAddApprover: (approver: { name: string; position: string }) => Promise<void>;
   onRemoveApprover: (approverId: string, name: string) => Promise<void>;
   auditLogsCount?: number;
+  totalRentalsCount?: number;
   initialTab?: MasterTabType;
 }
 
@@ -118,6 +119,7 @@ export const WhitelistModal: React.FC<WhitelistModalProps> = ({
   onAddApprover,
   onRemoveApprover,
   auditLogsCount = 0,
+  totalRentalsCount,
   initialTab = 'rentals',
 }) => {
   const [activeTab, setActiveTab] = useState<MasterTabType>(initialTab);
@@ -1653,6 +1655,7 @@ export const WhitelistModal: React.FC<WhitelistModalProps> = ({
               currentUser={currentUser}
               devices={devices}
               rentals={rentals}
+              totalRentalsCount={totalRentalsCount}
               whitelistUsers={whitelistUsers}
               teachers={teachers}
               approvers={approvers}

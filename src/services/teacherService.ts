@@ -2,7 +2,7 @@ import {
   collection,
   deleteDoc,
   doc,
-  onSnapshot,
+  getDocs,
   query,
   setDoc,
 } from 'firebase/firestore';
@@ -13,7 +13,10 @@ import { triggerAutoBackupIfNeeded } from './backupService';
 
 const TEACHERS_COLLECTION = 'teachers';
 const LOCAL_STORAGE_TEACHERS_KEY = 'tabzone_teachers_cache';
-const INITIALIZED_FLAG_KEY = 'tabzone_teachers_seeded_v1';
+
+// In-memory cache & deduplication (zero onSnapshot listeners)
+let cachedTeachers: Teacher[] | null = null;
+let teachersFetchInFlight: Promise<Teacher[]> | null = null;
 
 export function compareTeachers(a: Teacher, b: Teacher): number {
   const aName = (a.name || '').trim();
@@ -26,7 +29,7 @@ export function compareTeachers(a: Teacher, b: Teacher): number {
   return aName.localeCompare(bName, 'ko');
 }
 
-function getLocalTeachers(): Teacher[] {
+export function getLocalTeachers(): Teacher[] {
   try {
     const raw = localStorage.getItem(LOCAL_STORAGE_TEACHERS_KEY);
     if (raw !== null) {
@@ -41,7 +44,7 @@ function getLocalTeachers(): Teacher[] {
         })
         .sort(compareTeachers);
     }
-  } catch (e) {
+  } catch {
     // Ignore error
   }
   return [];
@@ -50,56 +53,64 @@ function getLocalTeachers(): Teacher[] {
 function saveLocalTeachers(teachers: Teacher[]) {
   try {
     localStorage.setItem(LOCAL_STORAGE_TEACHERS_KEY, JSON.stringify(teachers));
-  } catch (e) {
+  } catch {
     // Ignore error
   }
 }
 
-export function subscribeToTeachers(
-  callback: (teachers: Teacher[]) => void
-): () => void {
-  // Immediately emit current local cache (can be empty array if user deleted all)
-  callback(getLocalTeachers());
+export function setCachedTeachersFromRestore(teachers: Teacher[]) {
+  const sorted = [...teachers].sort(compareTeachers);
+  cachedTeachers = sorted;
+  saveLocalTeachers(sorted);
+}
 
-  try {
-    const q = query(collection(db, TEACHERS_COLLECTION));
-    const unsubscribe = onSnapshot(
-      q,
-      (snapshot) => {
-        const teachersMap = new Map<string, Teacher>();
-        snapshot.forEach((docSnap) => {
-          const t = docSnap.data() as Teacher;
-          if (t && t.id) {
-            teachersMap.set(t.id, t);
-          }
-        });
-
-        // Deduplicate also by name & subject to prevent any duplicate entries
-        const uniqueTeachers: Teacher[] = [];
-        const seen = new Set<string>();
-        for (const t of teachersMap.values()) {
-          const key = `${t.name?.trim()}__${t.subject?.trim()}`;
-          if (!seen.has(key)) {
-            seen.add(key);
-            uniqueTeachers.push(t);
-          }
-        }
-
-        uniqueTeachers.sort(compareTeachers);
-        saveLocalTeachers(uniqueTeachers);
-        callback(uniqueTeachers);
-      },
-      (error) => {
-        console.warn('Firestore teachers subscription notice, using local cache:', error);
-        callback(getLocalTeachers());
-      }
-    );
-
-    return unsubscribe;
-  } catch (err) {
-    console.warn('Failed to attach teachers listener, using local cache:', err);
-    return () => {};
+/**
+ * One-shot fetch of teachers using getDocs with in-memory cache.
+ */
+export async function fetchTeachers(forceRefresh = false): Promise<Teacher[]> {
+  if (!forceRefresh && cachedTeachers !== null) {
+    return cachedTeachers;
   }
+  if (!forceRefresh && teachersFetchInFlight) {
+    return teachersFetchInFlight;
+  }
+
+  teachersFetchInFlight = (async () => {
+    try {
+      const snapshot = await getDocs(query(collection(db, TEACHERS_COLLECTION)));
+      const teachersMap = new Map<string, Teacher>();
+      snapshot.forEach((docSnap) => {
+        const t = docSnap.data() as Teacher;
+        if (t && t.id) {
+          teachersMap.set(t.id, t);
+        }
+      });
+
+      const uniqueTeachers: Teacher[] = [];
+      const seen = new Set<string>();
+      for (const t of teachersMap.values()) {
+        const key = `${t.name?.trim()}__${t.subject?.trim()}`;
+        if (!seen.has(key)) {
+          seen.add(key);
+          uniqueTeachers.push(t);
+        }
+      }
+
+      uniqueTeachers.sort(compareTeachers);
+      cachedTeachers = uniqueTeachers;
+      saveLocalTeachers(uniqueTeachers);
+      return uniqueTeachers;
+    } catch (error) {
+      console.warn('Firestore fetchTeachers fallback to local cache:', error);
+      const local = getLocalTeachers();
+      cachedTeachers = local;
+      return local;
+    } finally {
+      teachersFetchInFlight = null;
+    }
+  })();
+
+  return teachersFetchInFlight;
 }
 
 export async function addTeacher(
@@ -115,11 +126,13 @@ export async function addTeacher(
     addedBy: operator.email,
   };
 
-  const current = getLocalTeachers().filter(
+  const base = cachedTeachers ?? getLocalTeachers();
+  const current = base.filter(
     (t) => !(t.name.trim() === data.name.trim() && t.subject.trim() === data.subject.trim())
   );
   current.push(data);
   current.sort(compareTeachers);
+  cachedTeachers = current;
   saveLocalTeachers(current);
 
   try {
@@ -145,18 +158,17 @@ export async function removeTeacher(
   teacherId: string,
   teacherName: string
 ): Promise<void> {
-  // 1. Remove from local storage immediately
-  const current = getLocalTeachers().filter((t) => t.id !== teacherId);
+  const base = cachedTeachers ?? getLocalTeachers();
+  const current = base.filter((t) => t.id !== teacherId);
+  cachedTeachers = current;
   saveLocalTeachers(current);
 
-  // 2. Remove from Firestore
   try {
     await deleteDoc(doc(db, TEACHERS_COLLECTION, teacherId));
   } catch (error) {
     console.warn('Firestore removeTeacher notice:', error);
   }
 
-  // 3. Record in Audit Log
   await createAuditLog(
     operator,
     '담당 교사 삭제',

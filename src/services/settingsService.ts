@@ -1,4 +1,4 @@
-import { doc, onSnapshot, setDoc } from 'firebase/firestore';
+import { doc, getDoc, setDoc } from 'firebase/firestore';
 import { db } from '../lib/firebase';
 import { createAuditLog } from './auditService';
 
@@ -26,6 +26,9 @@ export const DEFAULT_OPERATING_HOURS: OperatingHoursSchedule = {
 
 const SETTINGS_DOC_REF = doc(db, 'settings', 'operatingHours');
 const LOCAL_STORAGE_HOURS_KEY = 'tabzone_operating_hours';
+
+let cachedOperatingHours: OperatingHoursSchedule | null = null;
+let operatingHoursFetchInFlight: Promise<OperatingHoursSchedule> | null = null;
 
 /**
  * Get cached operating hours schedule from localStorage or defaults
@@ -55,33 +58,44 @@ export function saveLocalOperatingHours(schedule: OperatingHoursSchedule) {
 }
 
 /**
- * Subscribe to real-time operating hours schedule updates from Firestore
+ * One-shot fetch of operating hours schedule using getDoc with in-memory cache.
+ * Replaces real-time onSnapshot listener.
  */
-export function subscribeToOperatingHours(
-  callback: (schedule: OperatingHoursSchedule) => void
-): () => void {
-  const localInitial = getLocalOperatingHours();
-  callback(localInitial);
+export async function fetchOperatingHours(
+  forceRefresh = false
+): Promise<OperatingHoursSchedule> {
+  if (!forceRefresh && cachedOperatingHours !== null) {
+    return cachedOperatingHours;
+  }
+  if (!forceRefresh && operatingHoursFetchInFlight) {
+    return operatingHoursFetchInFlight;
+  }
 
-  return onSnapshot(
-    SETTINGS_DOC_REF,
-    (snapshot) => {
+  operatingHoursFetchInFlight = (async () => {
+    try {
+      const snapshot = await getDoc(SETTINGS_DOC_REF);
       if (snapshot.exists()) {
         const data = snapshot.data() as Partial<OperatingHoursSchedule>;
         const merged: OperatingHoursSchedule = { ...DEFAULT_OPERATING_HOURS, ...data };
+        cachedOperatingHours = merged;
         saveLocalOperatingHours(merged);
-        callback(merged);
-      } else {
-        // Initialize doc in Firestore if missing
-        setDoc(SETTINGS_DOC_REF, DEFAULT_OPERATING_HOURS, { merge: true }).catch(() => {});
-        callback(DEFAULT_OPERATING_HOURS);
+        return merged;
       }
-    },
-    (error) => {
-      console.warn('Firestore operating hours subscription notice, using local cache:', error);
-      callback(getLocalOperatingHours());
+      await setDoc(SETTINGS_DOC_REF, DEFAULT_OPERATING_HOURS, { merge: true }).catch(() => {});
+      cachedOperatingHours = DEFAULT_OPERATING_HOURS;
+      saveLocalOperatingHours(DEFAULT_OPERATING_HOURS);
+      return DEFAULT_OPERATING_HOURS;
+    } catch (error) {
+      console.warn('Firestore fetchOperatingHours fallback to local cache:', error);
+      const local = getLocalOperatingHours();
+      cachedOperatingHours = local;
+      return local;
+    } finally {
+      operatingHoursFetchInFlight = null;
     }
-  );
+  })();
+
+  return operatingHoursFetchInFlight;
 }
 
 /**
@@ -91,6 +105,7 @@ export async function updateOperatingHours(
   schedule: OperatingHoursSchedule,
   updatedByEmail: string
 ): Promise<void> {
+  cachedOperatingHours = schedule;
   saveLocalOperatingHours(schedule);
 
   try {
@@ -109,7 +124,9 @@ export async function updateOperatingHours(
 /**
  * Get closing time HH:mm string for today's day of week
  */
-export function getTodayClosingTime(schedule: OperatingHoursSchedule = getLocalOperatingHours()): string {
+export function getTodayClosingTime(
+  schedule: OperatingHoursSchedule = cachedOperatingHours || getLocalOperatingHours()
+): string {
   const day = new Date().getDay(); // 0 = Sun, 1 = Mon, ..., 6 = Sat
   switch (day) {
     case 1:
@@ -133,7 +150,9 @@ export function getTodayClosingTime(schedule: OperatingHoursSchedule = getLocalO
 /**
  * Check if the current time has passed today's closing time
  */
-export function isPastClosingTime(schedule: OperatingHoursSchedule = getLocalOperatingHours()): boolean {
+export function isPastClosingTime(
+  schedule: OperatingHoursSchedule = cachedOperatingHours || getLocalOperatingHours()
+): boolean {
   const now = new Date();
   const closingTimeStr = getTodayClosingTime(schedule);
   const [targetH, targetM] = closingTimeStr.split(':').map(Number);

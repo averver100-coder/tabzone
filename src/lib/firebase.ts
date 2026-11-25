@@ -67,10 +67,28 @@ export function handleFirestoreError(
   throw new Error(JSON.stringify(errInfo));
 }
 
-// Validate connection on startup per Firebase Skill
+let connectionTestedInSession = false;
+
+// Validate connection on startup per Firebase Skill (once per session to avoid extra reads)
 export async function testFirestoreConnection(): Promise<boolean> {
+  if (connectionTestedInSession) return true;
+  try {
+    if (typeof sessionStorage !== 'undefined' && sessionStorage.getItem('tabzone_fb_conn_ok') === '1') {
+      connectionTestedInSession = true;
+      return true;
+    }
+  } catch {
+    // Ignore
+  }
+
+  connectionTestedInSession = true;
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
+    try {
+      sessionStorage.setItem('tabzone_fb_conn_ok', '1');
+    } catch {
+      // Ignore
+    }
     return true;
   } catch (error) {
     if (error instanceof Error && error.message.includes('the client is offline')) {

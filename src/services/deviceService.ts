@@ -2,7 +2,8 @@ import {
   collection,
   deleteDoc,
   doc,
-  onSnapshot,
+  getCountFromServer,
+  getDocs,
   query,
   setDoc,
   writeBatch,
@@ -15,6 +16,11 @@ import { triggerAutoBackupIfNeeded } from './backupService';
 const DEVICES_COLLECTION = 'devices';
 const LOCAL_STORAGE_DEVICES_KEY = 'tabzone_devices_cache';
 const DEVICES_SEEDED_KEY = 'tabzone_devices_seeded_v1';
+
+// In-memory cache & deduplication state (zero onSnapshot listeners)
+let cachedDevices: TabletDevice[] | null = null;
+let devicesFetchInFlight: Promise<TabletDevice[]> | null = null;
+let cachedDevicesCount: number | null = null;
 
 export function compareDevices(a: TabletDevice, b: TabletDevice): number {
   if (a.cartName !== b.cartName) {
@@ -54,7 +60,7 @@ function buildDefaultDevices(): TabletDevice[] {
   return list.sort(compareDevices);
 }
 
-function getLocalDevices(): TabletDevice[] {
+export function getLocalDevices(): TabletDevice[] {
   try {
     const raw = localStorage.getItem(LOCAL_STORAGE_DEVICES_KEY);
     if (raw !== null) {
@@ -75,10 +81,22 @@ function saveLocalDevices(devices: TabletDevice[]) {
   }
 }
 
+// Local-only in-memory subscribers (does NOT open any Firestore listener)
 const deviceListeners = new Set<(devices: TabletDevice[]) => void>();
+
+export function addDevicesLocalListener(
+  callback: (devices: TabletDevice[]) => void
+): () => void {
+  deviceListeners.add(callback);
+  return () => {
+    deviceListeners.delete(callback);
+  };
+}
 
 function notifyAllDevices(devices: TabletDevice[]) {
   const sorted = [...devices].sort(compareDevices);
+  cachedDevices = sorted;
+  cachedDevicesCount = sorted.length;
   saveLocalDevices(sorted);
   deviceListeners.forEach((listener) => {
     try {
@@ -89,10 +107,14 @@ function notifyAllDevices(devices: TabletDevice[]) {
   });
 }
 
+export function setCachedDevicesFromRestore(devices: TabletDevice[]) {
+  notifyAllDevices(devices);
+}
+
 let isSeedingInFlight = false;
 
 async function seedDefaultDevicesToFirestore(): Promise<TabletDevice[]> {
-  if (isSeedingInFlight) return getLocalDevices();
+  if (isSeedingInFlight) return cachedDevices ?? getLocalDevices();
   isSeedingInFlight = true;
   try {
     const defaults = buildDefaultDevices();
@@ -111,84 +133,99 @@ async function seedDefaultDevicesToFirestore(): Promise<TabletDevice[]> {
     return defaults;
   } catch (err) {
     console.warn('Default tablet devices Firestore seed notice:', err);
-    return getLocalDevices();
+    return cachedDevices ?? getLocalDevices();
   } finally {
     isSeedingInFlight = false;
   }
 }
 
 /**
- * Subscribe to tablet device list in real-time with local cache fallback
+ * Fetch device count using Firestore aggregation getCountFromServer (or local cache if loaded)
  */
-export function subscribeToDevices(
-  callback: (devices: TabletDevice[]) => void
-): () => void {
-  deviceListeners.add(callback);
-
-  const initialLocal = getLocalDevices();
-  callback(initialLocal);
-
-  let unsubscribeFirestore = () => {};
-  try {
-    const q = query(collection(db, DEVICES_COLLECTION));
-    unsubscribeFirestore = onSnapshot(
-      q,
-      (snapshot) => {
-        if (snapshot.empty) {
-          let alreadySeeded = false;
-          try {
-            alreadySeeded = Boolean(localStorage.getItem(DEVICES_SEEDED_KEY));
-          } catch {
-            alreadySeeded = false;
-          }
-
-          if (!alreadySeeded && getLocalDevices().length === 0) {
-            seedDefaultDevicesToFirestore().catch(() => {});
-            return;
-          }
-        }
-
-        const devicesMap = new Map<string, TabletDevice>();
-        snapshot.forEach((docSnap) => {
-          const item = docSnap.data() as TabletDevice;
-          if (item && item.id) {
-            devicesMap.set(item.id, item);
-          }
-        });
-
-        try {
-          if (devicesMap.size > 0) {
-            localStorage.setItem(DEVICES_SEEDED_KEY, '1');
-          }
-        } catch {
-          // Ignore
-        }
-
-        notifyAllDevices(Array.from(devicesMap.values()));
-      },
-      (error) => {
-        console.warn('Firestore devices subscription notice, using local cache:', error);
-        const cached = getLocalDevices();
-        if (cached.length === 0) {
-          const defaults = buildDefaultDevices();
-          notifyAllDevices(defaults);
-        } else {
-          callback(cached);
-        }
-      }
-    );
-  } catch (err) {
-    console.warn('Failed to attach devices listener, using local cache:', err);
+export async function fetchDevicesCount(forceRefresh = false): Promise<number> {
+  if (!forceRefresh && cachedDevices !== null) {
+    return cachedDevices.length;
   }
-
-  return () => {
-    deviceListeners.delete(callback);
-    unsubscribeFirestore();
-  };
+  if (!forceRefresh && cachedDevicesCount !== null) {
+    return cachedDevicesCount;
+  }
+  try {
+    const snap = await getCountFromServer(collection(db, DEVICES_COLLECTION));
+    cachedDevicesCount = snap.data().count;
+    return cachedDevicesCount;
+  } catch {
+    return getLocalDevices().length || 60;
+  }
 }
 
 /**
- * Add a new tablet device
+ * One-shot fetch of tablet device list using getDocs with in-memory cache.
+ * Replaces real-time onSnapshot to eliminate continuous background reads.
+ */
+export async function fetchDevices(forceRefresh = false): Promise<TabletDevice[]> {
+  if (!forceRefresh && cachedDevices !== null) {
+    return cachedDevices;
+  }
+  if (!forceRefresh && devicesFetchInFlight) {
+    return devicesFetchInFlight;
+  }
+
+  devicesFetchInFlight = (async () => {
+    try {
+      const snapshot = await getDocs(query(collection(db, DEVICES_COLLECTION)));
+
+      if (snapshot.empty) {
+        let alreadySeeded = false;
+        try {
+          alreadySeeded = Boolean(localStorage.getItem(DEVICES_SEEDED_KEY));
+        } catch {
+          alreadySeeded = false;
+        }
+
+        if (!alreadySeeded && getLocalDevices().length === 0) {
+          return await seedDefaultDevicesToFirestore();
+        }
+      }
+
+      const devicesMap = new Map<string, TabletDevice>();
+      snapshot.forEach((docSnap) => {
+        const item = docSnap.data() as TabletDevice;
+        if (item && item.id) {
+          devicesMap.set(item.id, item);
+        }
+      });
+
+      try {
+        if (devicesMap.size > 0) {
+          localStorage.setItem(DEVICES_SEEDED_KEY, '1');
+        }
+      } catch {
+        // Ignore
+      }
+
+      const sorted = Array.from(devicesMap.values()).sort(compareDevices);
+      notifyAllDevices(sorted);
+      return sorted;
+    } catch (error) {
+      console.warn('Firestore fetchDevices fallback to local cache:', error);
+      const cached = getLocalDevices();
+      if (cached.length === 0) {
+        const defaults = buildDefaultDevices();
+        notifyAllDevices(defaults);
+        return defaults;
+      }
+      notifyAllDevices(cached);
+      return cached;
+    } finally {
+      devicesFetchInFlight = null;
+    }
+  })();
+
+  return devicesFetchInFlight;
+}
+
+/**
+ * Add a new tablet device (updates local memory state immediately without re-reading Firestore)
  */
 export async function addDevice(
   operator: { uid: string; email: string },
@@ -219,7 +256,8 @@ export async function addDevice(
     updatedBy: operator.email,
   };
 
-  const next = [...getLocalDevices().filter((d) => d.id !== id), device];
+  const base = cachedDevices ?? getLocalDevices();
+  const next = [...base.filter((d) => d.id !== id), device];
   notifyAllDevices(next);
 
   try {
@@ -241,7 +279,7 @@ export async function addDevice(
 }
 
 /**
- * Update an existing tablet device
+ * Update an existing tablet device (updates local state immediately without re-reading Firestore)
  */
 export async function updateDevice(
   operator: { uid: string; email: string },
@@ -269,7 +307,8 @@ export async function updateDevice(
     updatedBy: operator.email,
   };
 
-  const next = getLocalDevices().map((d) => (d.id === originalDevice.id ? updated : d));
+  const base = cachedDevices ?? getLocalDevices();
+  const next = base.map((d) => (d.id === originalDevice.id ? updated : d));
   notifyAllDevices(next);
 
   try {
@@ -291,13 +330,14 @@ export async function updateDevice(
 }
 
 /**
- * Delete a tablet device
+ * Delete a tablet device (updates local state immediately without re-reading Firestore)
  */
 export async function removeDevice(
   operator: { uid: string; email: string },
   device: TabletDevice
 ): Promise<void> {
-  const next = getLocalDevices().filter((d) => d.id !== device.id);
+  const base = cachedDevices ?? getLocalDevices();
+  const next = base.filter((d) => d.id !== device.id);
   notifyAllDevices(next);
 
   try {

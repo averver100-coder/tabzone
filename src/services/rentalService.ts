@@ -2,12 +2,17 @@ import {
   collection,
   deleteDoc,
   doc,
+  DocumentData,
+  getCountFromServer,
+  getDocs,
   limit,
-  onSnapshot,
   orderBy,
   query,
+  QueryDocumentSnapshot,
   setDoc,
+  startAfter,
   updateDoc,
+  where,
 } from 'firebase/firestore';
 import { db } from '../lib/firebase';
 import { CartCapacity, CartType, Rental, RentalStatus } from '../types';
@@ -15,14 +20,66 @@ import { createAuditLog } from './auditService';
 import { triggerAutoBackupIfNeeded } from './backupService';
 
 export const CART_CAPACITY = 30; // 30 tablets each for A and B cart (Total 60)
+export const RETURNED_HISTORY_PAGE_SIZE = 30;
+
 const RENTALS_COLLECTION = 'rentals';
 const LOCAL_STORAGE_RENTALS_KEY = 'tabzone_rentals_cache';
 
-function getLocalRentals(): Rental[] {
+export interface RentalSummaryCounts {
+  activeCount: number;
+  returnedCount: number;
+  totalCount: number;
+}
+
+export interface ReturnedRentalsPageResult {
+  items: Rental[];
+  hasMore: boolean;
+}
+
+// ============================================================================
+// In-Memory Cache & Pagination State (Prevents Duplicate Firestore Reads)
+// ============================================================================
+let cachedActiveRentals: Rental[] | null = null;
+let cachedReturnedRentals: Rental[] | null = null;
+let returnedHistoryLoaded = false;
+let hasMoreReturnedDocs = true;
+let lastReturnedDocCursor: QueryDocumentSnapshot<DocumentData> | null = null;
+let usedFallbackReturnedQuery = false;
+
+let cachedSummaryCounts: RentalSummaryCounts | null = null;
+
+let activeFetchInFlight: Promise<Rental[]> | null = null;
+let returnedInitialFetchInFlight: Promise<ReturnedRentalsPageResult> | null = null;
+let returnedMoreFetchInFlight: Promise<ReturnedRentalsPageResult> | null = null;
+let summaryCountsInFlight: Promise<RentalSummaryCounts> | null = null;
+
+function sortRentalsDesc(list: Rental[]): Rental[] {
+  return [...list].sort((a, b) => {
+    const tA = new Date(a.createdAt).getTime() || 0;
+    const tB = new Date(b.createdAt).getTime() || 0;
+    return tB - tA;
+  });
+}
+
+function mergeRentalsById(primary: Rental[], secondary: Rental[]): Rental[] {
+  const map = new Map<string, Rental>();
+  for (const r of secondary) {
+    if (r && r.id) map.set(r.id, r);
+  }
+  for (const r of primary) {
+    if (r && r.id) map.set(r.id, r);
+  }
+  return sortRentalsDesc(Array.from(map.values()));
+}
+
+export function getLocalRentals(): Rental[] {
   try {
     const raw = localStorage.getItem(LOCAL_STORAGE_RENTALS_KEY);
-    if (raw) return JSON.parse(raw);
-  } catch (e) {
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? sortRentalsDesc(parsed) : [];
+    }
+  } catch {
     // Ignore error
   }
   return [];
@@ -30,89 +87,346 @@ function getLocalRentals(): Rental[] {
 
 function saveLocalRentals(rentals: Rental[]) {
   try {
-    localStorage.setItem(LOCAL_STORAGE_RENTALS_KEY, JSON.stringify(rentals.slice(0, 200)));
-  } catch (e) {
+    localStorage.setItem(
+      LOCAL_STORAGE_RENTALS_KEY,
+      JSON.stringify(sortRentalsDesc(rentals).slice(0, 200))
+    );
+  } catch {
     // Ignore error
   }
 }
 
-const rentalListeners = new Set<(rentals: Rental[]) => void>();
-
-function notifyAllRentals(rentals: Rental[]) {
-  saveLocalRentals(rentals);
-  rentalListeners.forEach((listener) => {
-    try {
-      listener(rentals);
-    } catch (e) {
-      console.error('Error notifying rental listener:', e);
-    }
-  });
+function syncCombinedCacheToLocalStorage() {
+  const combined = getCachedCombinedRentals();
+  saveLocalRentals(combined);
 }
 
 /**
- * Subscribe to all rentals in real-time with local storage fallback
+ * Returns currently cached rentals in memory (active + loaded returned) without any Firestore read
  */
-export function subscribeToRentals(
-  callback: (rentals: Rental[]) => void
-): () => void {
-  rentalListeners.add(callback);
+export function getCachedCombinedRentals(): Rental[] {
+  const active = cachedActiveRentals ?? [];
+  const returned = cachedReturnedRentals ?? [];
+  return mergeRentalsById(active, returned);
+}
 
-  // 1. Immediately emit local cached rentals
-  callback(getLocalRentals());
+export function isReturnedHistoryLoaded(): boolean {
+  return returnedHistoryLoaded;
+}
 
-  // 2. Real-time Firestore subscription
-  let unsubscribeFirestore = () => {};
-  try {
-    const q = query(
-      collection(db, RENTALS_COLLECTION),
-      orderBy('createdAt', 'desc'),
-      limit(200)
-    );
+export function getHasMoreReturnedRentals(): boolean {
+  return hasMoreReturnedDocs;
+}
 
-    unsubscribeFirestore = onSnapshot(
-      q,
-      (snapshot) => {
-        const firestoreMap = new Map<string, Rental>();
-        snapshot.forEach((docSnap) => {
-          const item = docSnap.data() as Rental;
-          if (item && item.id) {
-            firestoreMap.set(item.id, item);
-          }
-        });
+/**
+ * Replace in-memory rental caches after a backup restore without extra Firestore reads
+ */
+export function setCachedRentalsFromRestore(allRentals: Rental[]): void {
+  const sorted = sortRentalsDesc(allRentals);
+  cachedActiveRentals = sorted.filter((r) => r.status === '대여 중');
+  cachedReturnedRentals = sorted.filter((r) => r.status === '반납 완료');
+  returnedHistoryLoaded = true;
+  hasMoreReturnedDocs = false;
+  lastReturnedDocCursor = null;
+  cachedSummaryCounts = {
+    activeCount: cachedActiveRentals.length,
+    returnedCount: cachedReturnedRentals.length,
+    totalCount: sorted.length,
+  };
+  saveLocalRentals(sorted);
+}
 
-        // Merge with local cached rentals so that freshly created offline/optimistic items are preserved
-        const localList = getLocalRentals();
-        localList.forEach((r) => {
-          if (!firestoreMap.has(r.id)) {
-            firestoreMap.set(r.id, r);
-          }
-        });
-
-        const merged = Array.from(firestoreMap.values()).sort((a, b) => {
-          const tA = new Date(a.createdAt).getTime() || 0;
-          const tB = new Date(b.createdAt).getTime() || 0;
-          return tB - tA;
-        });
-
-        notifyAllRentals(merged);
-      },
-      (error) => {
-        console.warn('Firestore rentals subscription notice, using local cache:', error);
-        notifyAllRentals(getLocalRentals());
-      }
-    );
-  } catch (err) {
-    console.warn('Failed to attach rentals listener, using local cache:', err);
+/**
+ * 1. Fetch ONLY currently active rentals ('대여 중') using one-shot getDocs.
+ * Uses in-memory cache and in-flight deduplication to avoid duplicate reads.
+ */
+export async function fetchActiveRentals(forceRefresh = false): Promise<Rental[]> {
+  if (!forceRefresh && cachedActiveRentals !== null) {
+    return cachedActiveRentals;
+  }
+  if (!forceRefresh && activeFetchInFlight) {
+    return activeFetchInFlight;
   }
 
-  return () => {
-    rentalListeners.delete(callback);
-    unsubscribeFirestore();
-  };
+  activeFetchInFlight = (async () => {
+    try {
+      const q = query(
+        collection(db, RENTALS_COLLECTION),
+        where('status', '==', '대여 중')
+      );
+      const snapshot = await getDocs(q);
+      const list: Rental[] = [];
+      snapshot.forEach((docSnap) => {
+        const item = docSnap.data() as Rental;
+        if (item && item.id) {
+          list.push(item);
+        }
+      });
+
+      const sorted = sortRentalsDesc(list);
+      cachedActiveRentals = sorted;
+
+      // Keep local summary counts aligned with actual active count
+      if (cachedSummaryCounts) {
+        cachedSummaryCounts = {
+          ...cachedSummaryCounts,
+          activeCount: sorted.length,
+          totalCount: sorted.length + cachedSummaryCounts.returnedCount,
+        };
+      }
+
+      syncCombinedCacheToLocalStorage();
+      return sorted;
+    } catch (error) {
+      console.warn('Firestore fetchActiveRentals fallback to local cache:', error);
+      const localActive = getLocalRentals().filter((r) => r.status === '대여 중');
+      cachedActiveRentals = localActive;
+      return localActive;
+    } finally {
+      activeFetchInFlight = null;
+    }
+  })();
+
+  return activeFetchInFlight;
 }
 
 /**
- * Calculate available capacity for A and B storage units
+ * 2. Fetch summary counts using Firestore aggregation getCountFromServer
+ * (Counts returned documents server-side with minimal read cost instead of reading all docs)
+ */
+export async function fetchRentalSummaryCounts(
+  forceRefresh = false
+): Promise<RentalSummaryCounts> {
+  if (!forceRefresh && cachedSummaryCounts !== null) {
+    return cachedSummaryCounts;
+  }
+  if (!forceRefresh && summaryCountsInFlight) {
+    return summaryCountsInFlight;
+  }
+
+  summaryCountsInFlight = (async () => {
+    try {
+      const returnedCountQuery = query(
+        collection(db, RENTALS_COLLECTION),
+        where('status', '==', '반납 완료')
+      );
+
+      let activeCount: number;
+      if (cachedActiveRentals !== null) {
+        activeCount = cachedActiveRentals.length;
+      } else {
+        const activeCountSnap = await getCountFromServer(
+          query(collection(db, RENTALS_COLLECTION), where('status', '==', '대여 중'))
+        );
+        activeCount = activeCountSnap.data().count;
+      }
+
+      const returnedCountSnap = await getCountFromServer(returnedCountQuery);
+      const returnedCount = returnedCountSnap.data().count;
+
+      const summary: RentalSummaryCounts = {
+        activeCount,
+        returnedCount,
+        totalCount: activeCount + returnedCount,
+      };
+      cachedSummaryCounts = summary;
+      return summary;
+    } catch (error) {
+      console.warn('Firestore getCountFromServer fallback to local calculation:', error);
+      const combined =
+        cachedActiveRentals !== null || cachedReturnedRentals !== null
+          ? getCachedCombinedRentals()
+          : getLocalRentals();
+      const activeCount = combined.filter((r) => r.status === '대여 중').length;
+      const returnedCount = combined.filter((r) => r.status === '반납 완료').length;
+      const fallback: RentalSummaryCounts = {
+        activeCount,
+        returnedCount,
+        totalCount: activeCount + returnedCount,
+      };
+      cachedSummaryCounts = fallback;
+      return fallback;
+    } finally {
+      summaryCountsInFlight = null;
+    }
+  })();
+
+  return summaryCountsInFlight;
+}
+
+/**
+ * Internal helper to query a page of returned rentals with strict limit(pageSize)
+ * and automatic single-field index fallback if composite (status + createdAt) index is absent.
+ */
+async function queryReturnedRentalsPage(
+  pageSize: number,
+  cursor: QueryDocumentSnapshot<DocumentData> | null
+): Promise<{
+  items: Rental[];
+  lastDoc: QueryDocumentSnapshot<DocumentData> | null;
+  hasMore: boolean;
+}> {
+  const runFallbackQuery = async () => {
+    usedFallbackReturnedQuery = true;
+    const constraints = cursor
+      ? [orderBy('createdAt', 'desc'), startAfter(cursor), limit(pageSize)]
+      : [orderBy('createdAt', 'desc'), limit(pageSize)];
+    const snap = await getDocs(query(collection(db, RENTALS_COLLECTION), ...constraints));
+    const items: Rental[] = [];
+    snap.forEach((docSnap) => {
+      const data = docSnap.data() as Rental;
+      if (data && data.id && data.status === '반납 완료') {
+        items.push(data);
+      }
+    });
+    const lastDoc = snap.docs.length > 0 ? snap.docs[snap.docs.length - 1] : cursor;
+    return {
+      items,
+      lastDoc,
+      hasMore: snap.docs.length === pageSize,
+    };
+  };
+
+  if (usedFallbackReturnedQuery) {
+    return runFallbackQuery();
+  }
+
+  try {
+    const constraints = cursor
+      ? [
+          where('status', '==', '반납 완료'),
+          orderBy('createdAt', 'desc'),
+          startAfter(cursor),
+          limit(pageSize),
+        ]
+      : [
+          where('status', '==', '반납 완료'),
+          orderBy('createdAt', 'desc'),
+          limit(pageSize),
+        ];
+
+    const snap = await getDocs(query(collection(db, RENTALS_COLLECTION), ...constraints));
+    const items: Rental[] = [];
+    snap.forEach((docSnap) => {
+      const data = docSnap.data() as Rental;
+      if (data && data.id) {
+        items.push(data);
+      }
+    });
+    const lastDoc = snap.docs.length > 0 ? snap.docs[snap.docs.length - 1] : cursor;
+    return {
+      items,
+      lastDoc,
+      hasMore: snap.docs.length === pageSize,
+    };
+  } catch (err) {
+    console.warn('Returned rentals composite index fallback (limit 30):', err);
+    return runFallbackQuery();
+  }
+}
+
+/**
+ * 3. Lazy-load the first page (limit 30) of returned rentals when history tab/modal opens.
+ * Returns cached list immediately if already loaded unless forceRefresh is true.
+ */
+export async function fetchInitialReturnedRentals(
+  pageSize = RETURNED_HISTORY_PAGE_SIZE,
+  forceRefresh = false
+): Promise<ReturnedRentalsPageResult> {
+  if (!forceRefresh && returnedHistoryLoaded && cachedReturnedRentals !== null) {
+    return {
+      items: cachedReturnedRentals,
+      hasMore: hasMoreReturnedDocs,
+    };
+  }
+  if (!forceRefresh && returnedInitialFetchInFlight) {
+    return returnedInitialFetchInFlight;
+  }
+
+  returnedInitialFetchInFlight = (async () => {
+    try {
+      const { items, lastDoc, hasMore } = await queryReturnedRentalsPage(pageSize, null);
+      const sorted = sortRentalsDesc(items);
+      cachedReturnedRentals = sorted;
+      lastReturnedDocCursor = lastDoc;
+      hasMoreReturnedDocs = hasMore;
+      returnedHistoryLoaded = true;
+
+      if (!hasMore && cachedSummaryCounts) {
+        cachedSummaryCounts = {
+          ...cachedSummaryCounts,
+          returnedCount: sorted.length,
+          totalCount: cachedSummaryCounts.activeCount + sorted.length,
+        };
+      }
+
+      syncCombinedCacheToLocalStorage();
+      return { items: sorted, hasMore };
+    } catch (error) {
+      console.warn('Firestore fetchInitialReturnedRentals fallback to local cache:', error);
+      const localReturned = getLocalRentals()
+        .filter((r) => r.status === '반납 완료')
+        .slice(0, pageSize);
+      cachedReturnedRentals = localReturned;
+      returnedHistoryLoaded = true;
+      hasMoreReturnedDocs = false;
+      return { items: localReturned, hasMore: false };
+    } finally {
+      returnedInitialFetchInFlight = null;
+    }
+  })();
+
+  return returnedInitialFetchInFlight;
+}
+
+/**
+ * 4. Load the next page (30 more) of returned rentals via cursor pagination (startAfter).
+ */
+export async function fetchMoreReturnedRentals(
+  pageSize = RETURNED_HISTORY_PAGE_SIZE
+): Promise<ReturnedRentalsPageResult> {
+  if (!returnedHistoryLoaded) {
+    return fetchInitialReturnedRentals(pageSize, false);
+  }
+  if (!hasMoreReturnedDocs || !lastReturnedDocCursor) {
+    return {
+      items: cachedReturnedRentals ?? [],
+      hasMore: false,
+    };
+  }
+  if (returnedMoreFetchInFlight) {
+    return returnedMoreFetchInFlight;
+  }
+
+  returnedMoreFetchInFlight = (async () => {
+    try {
+      const { items, lastDoc, hasMore } = await queryReturnedRentalsPage(
+        pageSize,
+        lastReturnedDocCursor
+      );
+      const merged = mergeRentalsById(items, cachedReturnedRentals ?? []);
+      cachedReturnedRentals = merged;
+      lastReturnedDocCursor = lastDoc;
+      hasMoreReturnedDocs = hasMore;
+
+      syncCombinedCacheToLocalStorage();
+      return { items: merged, hasMore };
+    } catch (error) {
+      console.warn('Firestore fetchMoreReturnedRentals error:', error);
+      return {
+        items: cachedReturnedRentals ?? [],
+        hasMore: hasMoreReturnedDocs,
+      };
+    } finally {
+      returnedMoreFetchInFlight = null;
+    }
+  })();
+
+  return returnedMoreFetchInFlight;
+}
+
+/**
+ * Calculate available capacity for A and B storage units from local loaded active rentals
  */
 export function calculateCartCapacities(rentals: Rental[]): {
   cartA: CartCapacity;
@@ -155,7 +469,6 @@ export function getRecommendedCart(rentals: Rental[]): CartType {
     return '보관함 1';
   }
 
-  // Look at the latest rental (sorted by createdAt desc)
   const lastRental = rentals[0];
   if (lastRental && (lastRental.cartUsed === '보관함 1' || lastRental.cartUsed === 'A보관함')) {
     return '보관함 2';
@@ -174,7 +487,7 @@ export function isPastClosingTime(): boolean {
 }
 
 /**
- * Register a new tablet rental
+ * Register a new tablet rental (Updates memory cache & local state immediately — 0 extra reads)
  */
 export async function createRental(
   operator: { uid: string; email: string },
@@ -206,10 +519,19 @@ export async function createRental(
     createdByEmail: operator.email,
   };
 
-  // Immediate local cache update and broadcast
-  const localList = getLocalRentals();
-  const updatedList = [newRental, ...localList.filter((r) => r.id !== newRental.id)];
-  notifyAllRentals(updatedList);
+  // Immediately update in-memory cache & summary counts without re-reading Firestore
+  cachedActiveRentals = [
+    newRental,
+    ...(cachedActiveRentals ?? []).filter((r) => r.id !== newRental.id),
+  ];
+  if (cachedSummaryCounts) {
+    cachedSummaryCounts = {
+      activeCount: cachedActiveRentals.length,
+      returnedCount: cachedSummaryCounts.returnedCount,
+      totalCount: cachedActiveRentals.length + cachedSummaryCounts.returnedCount,
+    };
+  }
+  syncCombinedCacheToLocalStorage();
 
   try {
     await setDoc(docRef, newRental);
@@ -224,13 +546,16 @@ export async function createRental(
     `교시: ${data.period}, 승인: ${data.approver}, 수령학생: ${newRental.studentRep}`
   );
 
-  triggerAutoBackupIfNeeded(operator, `신규 대여 등록 (${data.teacherName} / ${data.gradeClass})`).catch(() => {});
+  triggerAutoBackupIfNeeded(
+    operator,
+    `신규 대여 등록 (${data.teacherName} / ${data.gradeClass})`
+  ).catch(() => {});
 
   return newRental;
 }
 
 /**
- * Process return for a rental with returnApprover and optional returnNotes
+ * Process return for a rental (Updates memory cache & summary counts immediately — 0 extra reads)
  */
 export async function returnRental(
   operator: { uid: string; email: string },
@@ -239,33 +564,47 @@ export async function returnRental(
     returnApprover?: string;
     returnNotes?: string;
   }
-): Promise<void> {
+): Promise<Rental> {
   const docRef = doc(db, RENTALS_COLLECTION, rental.id);
   const returnedAt = new Date().toISOString();
   const returnApprover = (returnData?.returnApprover || rental.approver || '').trim();
   const returnNotes = (returnData?.returnNotes || '').trim() || null;
 
-  // Local update and broadcast
-  const localList = getLocalRentals().map((r) =>
-    r.id === rental.id
-      ? {
-          ...r,
-          status: '반납 완료' as const,
-          returnedAt,
-          returnApprover,
-          returnNotes,
-          updatedByEmail: operator.email,
-        }
-      : r
-  );
-  notifyAllRentals(localList);
+  const updatedRental: Rental = {
+    ...rental,
+    status: '반납 완료',
+    returnedAt,
+    returnApprover,
+    returnNotes,
+    updatedByEmail: operator.email,
+  };
+
+  // Move from active cache to returned cache immediately (zero Firestore re-read)
+  cachedActiveRentals = (cachedActiveRentals ?? []).filter((r) => r.id !== rental.id);
+  cachedReturnedRentals = sortRentalsDesc([
+    updatedRental,
+    ...(cachedReturnedRentals ?? []).filter((r) => r.id !== rental.id),
+  ]);
+
+  if (cachedSummaryCounts) {
+    const nextReturned =
+      rental.status === '대여 중'
+        ? cachedSummaryCounts.returnedCount + 1
+        : cachedSummaryCounts.returnedCount;
+    cachedSummaryCounts = {
+      activeCount: cachedActiveRentals.length,
+      returnedCount: nextReturned,
+      totalCount: cachedActiveRentals.length + nextReturned,
+    };
+  }
+  syncCombinedCacheToLocalStorage();
 
   try {
     await updateDoc(docRef, {
       status: '반납 완료',
-      returnedAt: returnedAt,
-      returnApprover: returnApprover,
-      returnNotes: returnNotes,
+      returnedAt,
+      returnApprover,
+      returnNotes,
       updatedByEmail: operator.email,
     });
   } catch (error) {
@@ -282,7 +621,12 @@ export async function returnRental(
     }, 처리자: ${operator.email}`
   );
 
-  triggerAutoBackupIfNeeded(operator, `태블릿 반납 완료 (${rental.teacherName} / ${rental.gradeClass})`).catch(() => {});
+  triggerAutoBackupIfNeeded(
+    operator,
+    `태블릿 반납 완료 (${rental.teacherName} / ${rental.gradeClass})`
+  ).catch(() => {});
+
+  return updatedRental;
 }
 
 export interface RentalUpdateInput {
@@ -300,7 +644,7 @@ export interface RentalUpdateInput {
 }
 
 /**
- * Update rental and/or return details by Admin / Superadmin
+ * Update rental and/or return details by Admin / Superadmin (0 extra Firestore reads)
  */
 export async function updateRentalRecord(
   operator: { uid: string; email: string },
@@ -336,11 +680,33 @@ export async function updateRentalRecord(
     updatedByEmail: operator.email,
   };
 
-  // Update local storage cache and notify subscribers immediately
-  const localList = getLocalRentals().map((r) =>
-    r.id === originalRental.id ? updatedRental : r
-  );
-  notifyAllRentals(localList);
+  // Update active & returned caches cleanly based on status transition
+  const prevActive = (cachedActiveRentals ?? []).filter((r) => r.id !== originalRental.id);
+  const prevReturned = (cachedReturnedRentals ?? []).filter((r) => r.id !== originalRental.id);
+
+  if (updatedRental.status === '대여 중') {
+    cachedActiveRentals = sortRentalsDesc([updatedRental, ...prevActive]);
+    cachedReturnedRentals = prevReturned;
+  } else {
+    cachedActiveRentals = prevActive;
+    cachedReturnedRentals = sortRentalsDesc([updatedRental, ...prevReturned]);
+  }
+
+  if (cachedSummaryCounts) {
+    let returnedDelta = 0;
+    if (originalRental.status !== '반납 완료' && updatedRental.status === '반납 완료') {
+      returnedDelta = 1;
+    } else if (originalRental.status === '반납 완료' && updatedRental.status !== '반납 완료') {
+      returnedDelta = -1;
+    }
+    const nextReturned = Math.max(0, cachedSummaryCounts.returnedCount + returnedDelta);
+    cachedSummaryCounts = {
+      activeCount: cachedActiveRentals.length,
+      returnedCount: nextReturned,
+      totalCount: cachedActiveRentals.length + nextReturned,
+    };
+  }
+  syncCombinedCacheToLocalStorage();
 
   try {
     await setDoc(docRef, updatedRental, { merge: true });
@@ -375,19 +741,21 @@ export async function updateRentalRecord(
     changes.push(`상태: ${originalRental.status} → ${updatedRental.status}`);
   }
   if ((originalRental.returnApprover || '') !== (updatedRental.returnApprover || '')) {
-    changes.push(`반납승인자: ${originalRental.returnApprover || '-'} → ${updatedRental.returnApprover || '-'}`);
+    changes.push(
+      `반납승인자: ${originalRental.returnApprover || '-'} → ${updatedRental.returnApprover || '-'}`
+    );
   }
   if ((originalRental.returnNotes || '') !== (updatedRental.returnNotes || '')) {
-    changes.push(`반납비고: ${originalRental.returnNotes || '-'} → ${updatedRental.returnNotes || '-'}`);
+    changes.push(
+      `반납비고: ${originalRental.returnNotes || '-'} → ${updatedRental.returnNotes || '-'}`
+    );
   }
   if (
     isReturned &&
     originalRental.returnedAt !== updatedRental.returnedAt &&
     updatedRental.returnedAt
   ) {
-    changes.push(
-      `반납시각: ${new Date(updatedRental.returnedAt).toLocaleString('ko-KR')}`
-    );
+    changes.push(`반납시각: ${new Date(updatedRental.returnedAt).toLocaleString('ko-KR')}`);
   }
 
   const changeDetails = changes.length > 0 ? changes.join(', ') : '기존 정보 재저장';
@@ -399,13 +767,16 @@ export async function updateRentalRecord(
     `변경내역: [${changeDetails}], 수정자: ${operator.email}`
   );
 
-  triggerAutoBackupIfNeeded(operator, `대여·반납 정보 수정 (${updatedRental.teacherName} / ${updatedRental.gradeClass})`).catch(() => {});
+  triggerAutoBackupIfNeeded(
+    operator,
+    `대여·반납 정보 수정 (${updatedRental.teacherName} / ${updatedRental.gradeClass})`
+  ).catch(() => {});
 
   return updatedRental;
 }
 
 /**
- * Delete a rental record by Admin / Superadmin
+ * Delete a rental record by Admin / Superadmin (0 extra Firestore reads)
  */
 export async function deleteRentalRecord(
   operator: { uid: string; email: string },
@@ -413,8 +784,21 @@ export async function deleteRentalRecord(
 ): Promise<void> {
   const docRef = doc(db, RENTALS_COLLECTION, rental.id);
 
-  const localList = getLocalRentals().filter((r) => r.id !== rental.id);
-  notifyAllRentals(localList);
+  cachedActiveRentals = (cachedActiveRentals ?? []).filter((r) => r.id !== rental.id);
+  cachedReturnedRentals = (cachedReturnedRentals ?? []).filter((r) => r.id !== rental.id);
+
+  if (cachedSummaryCounts) {
+    const nextReturned =
+      rental.status === '반납 완료'
+        ? Math.max(0, cachedSummaryCounts.returnedCount - 1)
+        : cachedSummaryCounts.returnedCount;
+    cachedSummaryCounts = {
+      activeCount: cachedActiveRentals.length,
+      returnedCount: nextReturned,
+      totalCount: cachedActiveRentals.length + nextReturned,
+    };
+  }
+  syncCombinedCacheToLocalStorage();
 
   try {
     await deleteDoc(docRef);
@@ -429,6 +813,8 @@ export async function deleteRentalRecord(
     `교시: ${rental.period}, 수령자: ${rental.studentRep}, 상태: ${rental.status}, 삭제자: ${operator.email}`
   );
 
-  triggerAutoBackupIfNeeded(operator, `대여 기록 삭제 (${rental.teacherName} / ${rental.gradeClass})`).catch(() => {});
+  triggerAutoBackupIfNeeded(
+    operator,
+    `대여 기록 삭제 (${rental.teacherName} / ${rental.gradeClass})`
+  ).catch(() => {});
 }
-

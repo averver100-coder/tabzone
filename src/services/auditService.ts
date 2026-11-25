@@ -1,8 +1,9 @@
 import {
   collection,
   doc,
+  getCountFromServer,
+  getDocs,
   limit,
-  onSnapshot,
   orderBy,
   query,
   setDoc,
@@ -13,11 +14,39 @@ import { AuditLog } from '../types';
 const AUDIT_COLLECTION = 'audit_logs';
 const LOCAL_STORAGE_AUDIT_KEY = 'tabzone_audit_logs_cache';
 
-function getLocalAuditLogs(): AuditLog[] {
+// In-memory cache & deduplication (zero onSnapshot listeners)
+let cachedAuditLogs: AuditLog[] | null = null;
+let cachedAuditLogsCount: number | null = null;
+let auditLogsFetchInFlight: Promise<AuditLog[]> | null = null;
+let auditCountFetchInFlight: Promise<number> | null = null;
+
+// Local-only listener for immediate UI reflection without re-reading Firestore
+const auditListeners = new Set<(logs: AuditLog[]) => void>();
+
+export function addAuditLogsLocalListener(
+  callback: (logs: AuditLog[]) => void
+): () => void {
+  auditListeners.add(callback);
+  return () => {
+    auditListeners.delete(callback);
+  };
+}
+
+function notifyLocalAuditLogs(logs: AuditLog[]) {
+  auditListeners.forEach((listener) => {
+    try {
+      listener(logs);
+    } catch {
+      // Ignore listener errors
+    }
+  });
+}
+
+export function getLocalAuditLogs(): AuditLog[] {
   try {
     const raw = localStorage.getItem(LOCAL_STORAGE_AUDIT_KEY);
     if (raw) return JSON.parse(raw);
-  } catch (e) {
+  } catch {
     // Ignore error
   }
   return [];
@@ -29,13 +58,13 @@ function saveLocalAuditLogs(logs: AuditLog[]) {
       LOCAL_STORAGE_AUDIT_KEY,
       JSON.stringify(logs.slice(0, 150))
     );
-  } catch (e) {
+  } catch {
     // Ignore error
   }
 }
 
 /**
- * Record an audit log entry
+ * Record an audit log entry (Updates local memory cache & count immediately — 0 extra reads)
  */
 export async function createAuditLog(
   user: { uid: string; email: string },
@@ -54,12 +83,17 @@ export async function createAuditLog(
     details: details || '',
   };
 
-  // Immediate local update
-  const currentLocal = getLocalAuditLogs();
-  currentLocal.unshift(newLog);
-  saveLocalAuditLogs(currentLocal);
+  const base = cachedAuditLogs ?? getLocalAuditLogs();
+  const next = [newLog, ...base].slice(0, 150);
+  if (cachedAuditLogs !== null) {
+    cachedAuditLogs = next;
+  }
+  if (cachedAuditLogsCount !== null) {
+    cachedAuditLogsCount += 1;
+  }
+  saveLocalAuditLogs(next);
+  notifyLocalAuditLogs(next);
 
-  // Firestore sync
   try {
     const logDoc = doc(db, AUDIT_COLLECTION, logId);
     await setDoc(logDoc, newLog);
@@ -69,42 +103,77 @@ export async function createAuditLog(
 }
 
 /**
- * Subscribe to recent audit logs in real-time
+ * Fetch exact audit logs total count using Firestore getCountFromServer (1 aggregation read)
  */
-export function subscribeToAuditLogs(
-  callback: (logs: AuditLog[]) => void,
-  maxEntries = 100
-): () => void {
-  // 1. Immediately emit local cached logs
-  callback(getLocalAuditLogs());
-
-  // 2. Real-time Firestore query
-  try {
-    const q = query(collection(db, AUDIT_COLLECTION));
-    const unsubscribe = onSnapshot(
-      q,
-      (snapshot) => {
-        const logs: AuditLog[] = [];
-        snapshot.forEach((docSnap) => {
-          logs.push(docSnap.data() as AuditLog);
-        });
-
-        // Sort descending by timestamp
-        logs.sort((a, b) => (b.timestamp || '').localeCompare(a.timestamp || ''));
-
-        const merged = logs.slice(0, maxEntries);
-        saveLocalAuditLogs(merged);
-        callback(merged);
-      },
-      (error) => {
-        console.warn('Firestore audit logs subscription notice, using local cache:', error);
-        callback(getLocalAuditLogs());
-      }
-    );
-
-    return unsubscribe;
-  } catch (err) {
-    console.warn('Failed to attach audit log listener, using local cache:', err);
-    return () => {};
+export async function fetchAuditLogsCount(forceRefresh = false): Promise<number> {
+  if (!forceRefresh && cachedAuditLogsCount !== null) {
+    return cachedAuditLogsCount;
   }
+  if (!forceRefresh && auditCountFetchInFlight) {
+    return auditCountFetchInFlight;
+  }
+
+  auditCountFetchInFlight = (async () => {
+    try {
+      const snap = await getCountFromServer(collection(db, AUDIT_COLLECTION));
+      cachedAuditLogsCount = snap.data().count;
+      return cachedAuditLogsCount;
+    } catch (error) {
+      console.warn('Firestore fetchAuditLogsCount fallback to local cache:', error);
+      const fallback = (cachedAuditLogs ?? getLocalAuditLogs()).length;
+      cachedAuditLogsCount = fallback;
+      return fallback;
+    } finally {
+      auditCountFetchInFlight = null;
+    }
+  })();
+
+  return auditCountFetchInFlight;
+}
+
+/**
+ * Lazy one-shot fetch of recent audit logs using getDocs + orderBy + limit(50).
+ * Replaces full-collection onSnapshot to eliminate massive unnecessary reads.
+ */
+export async function fetchAuditLogs(
+  maxEntries = 50,
+  forceRefresh = false
+): Promise<AuditLog[]> {
+  if (!forceRefresh && cachedAuditLogs !== null) {
+    return cachedAuditLogs;
+  }
+  if (!forceRefresh && auditLogsFetchInFlight) {
+    return auditLogsFetchInFlight;
+  }
+
+  auditLogsFetchInFlight = (async () => {
+    try {
+      const q = query(
+        collection(db, AUDIT_COLLECTION),
+        orderBy('timestamp', 'desc'),
+        limit(maxEntries)
+      );
+      const snapshot = await getDocs(q);
+      const logs: AuditLog[] = [];
+      snapshot.forEach((docSnap) => {
+        logs.push(docSnap.data() as AuditLog);
+      });
+
+      logs.sort((a, b) => (b.timestamp || '').localeCompare(a.timestamp || ''));
+      const sliced = logs.slice(0, maxEntries);
+      cachedAuditLogs = sliced;
+      saveLocalAuditLogs(sliced);
+      notifyLocalAuditLogs(sliced);
+      return sliced;
+    } catch (error) {
+      console.warn('Firestore fetchAuditLogs fallback to local cache:', error);
+      const local = getLocalAuditLogs().slice(0, maxEntries);
+      cachedAuditLogs = local;
+      return local;
+    } finally {
+      auditLogsFetchInFlight = null;
+    }
+  })();
+
+  return auditLogsFetchInFlight;
 }
