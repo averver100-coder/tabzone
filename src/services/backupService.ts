@@ -54,6 +54,8 @@ const LOCAL_APPROVERS_KEY = 'tabzone_approvers_cache';
 let isAutoBackupInFlight = false;
 let cachedBackups: BackupRecord[] | null = null;
 let backupsFetchInFlight: Promise<BackupRecord[]> | null = null;
+let usedAutoBackupIndexFallback = false;
+let lastAutoBackupTsMem: number | null = null;
 
 // Local-only in-memory subscribers (zero Firestore onSnapshot listeners)
 const backupListeners = new Set<(backups: BackupRecord[]) => void>();
@@ -211,23 +213,34 @@ export async function fetchBackups(forceRefresh = false): Promise<BackupRecord[]
  * Collect core data ONLY from Firestore/local cache.
  * IMPORTANT: Explicitly excludes 'audit_logs' / 'auditLogs' to optimize storage & cost.
  */
-async function collectCoreBackupPayload(): Promise<BackupPayloadData> {
-  let devices: TabletDevice[] = [];
+async function collectCoreBackupPayload(
+  backupType: BackupType = 'manual'
+): Promise<BackupPayloadData> {
+  const localDevices = readLocalJson<TabletDevice[]>(LOCAL_DEVICES_KEY, []);
+  const localRentals = readLocalJson<Rental[]>(LOCAL_RENTALS_KEY, []);
+  const localWhitelist = readLocalJson<WhitelistUser[]>(LOCAL_WHITELIST_KEY, []);
+  const localTeachers = readLocalJson<Teacher[]>(LOCAL_TEACHERS_KEY, []);
+  const localApprovers = readLocalJson<Approver[]>(LOCAL_APPROVERS_KEY, []);
+
+  // For 'auto' backups, reuse non-empty local caches for static collections to cut Firestore reads by ~80%
+  const useLocalForAuto = backupType === 'auto';
+  let devices: TabletDevice[] = useLocalForAuto && localDevices.length > 0 ? localDevices : [];
   let rentals: Rental[] = [];
-  let whitelist: WhitelistUser[] = [];
-  let teachers: Teacher[] = [];
-  let approvers: Approver[] = [];
+  let whitelist: WhitelistUser[] = useLocalForAuto && localWhitelist.length > 0 ? localWhitelist : [];
+  let teachers: Teacher[] = useLocalForAuto && localTeachers.length > 0 ? localTeachers : [];
+  let approvers: Approver[] = useLocalForAuto && localApprovers.length > 0 ? localApprovers : [];
 
   try {
+    const rentalsLimit = useLocalForAuto ? 200 : 500;
     const [devicesSnap, rentalsSnap, whitelistSnap, teachersSnap, approversSnap] = await Promise.all([
-      getDocs(collection(db, 'devices')),
-      getDocs(query(collection(db, 'rentals'), orderBy('createdAt', 'desc'), limit(500))),
-      getDocs(collection(db, 'whitelist')),
-      getDocs(collection(db, 'teachers')),
-      getDocs(collection(db, 'approvers')),
+      devices.length > 0 ? Promise.resolve(null) : getDocs(collection(db, 'devices')),
+      getDocs(query(collection(db, 'rentals'), orderBy('createdAt', 'desc'), limit(rentalsLimit))),
+      whitelist.length > 0 ? Promise.resolve(null) : getDocs(collection(db, 'whitelist')),
+      teachers.length > 0 ? Promise.resolve(null) : getDocs(collection(db, 'teachers')),
+      approvers.length > 0 ? Promise.resolve(null) : getDocs(collection(db, 'approvers')),
     ]);
 
-    devicesSnap.forEach((d) => {
+    devicesSnap?.forEach((d) => {
       const item = d.data() as TabletDevice;
       if (item && item.id) devices.push(item);
     });
@@ -235,15 +248,15 @@ async function collectCoreBackupPayload(): Promise<BackupPayloadData> {
       const item = d.data() as Rental;
       if (item && item.id) rentals.push(item);
     });
-    whitelistSnap.forEach((d) => {
+    whitelistSnap?.forEach((d) => {
       const item = d.data() as WhitelistUser;
       if (item && item.email) whitelist.push(item);
     });
-    teachersSnap.forEach((d) => {
+    teachersSnap?.forEach((d) => {
       const item = d.data() as Teacher;
       if (item && item.id) teachers.push(item);
     });
-    approversSnap.forEach((d) => {
+    approversSnap?.forEach((d) => {
       const item = d.data() as Approver;
       if (item && item.id) approvers.push(item);
     });
@@ -252,28 +265,23 @@ async function collectCoreBackupPayload(): Promise<BackupPayloadData> {
   }
 
   // Merge local cache fallbacks so offline/optimistic changes are captured
-  const localDevices = readLocalJson<TabletDevice[]>(LOCAL_DEVICES_KEY, []);
   if (devices.length === 0 && localDevices.length > 0) {
     devices = localDevices;
   }
 
-  const localRentals = readLocalJson<Rental[]>(LOCAL_RENTALS_KEY, []);
   if (rentals.length === 0 && localRentals.length > 0) {
     rentals = localRentals;
   }
 
-  const localWhitelist = readLocalJson<WhitelistUser[]>(LOCAL_WHITELIST_KEY, []);
   if (whitelist.length === 0 && localWhitelist.length > 0) {
     whitelist = localWhitelist;
   }
   whitelist = ensureBuiltinAdminsList(whitelist);
 
-  const localTeachers = readLocalJson<Teacher[]>(LOCAL_TEACHERS_KEY, []);
   if (teachers.length === 0 && localTeachers.length > 0) {
     teachers = localTeachers;
   }
 
-  const localApprovers = readLocalJson<Approver[]>(LOCAL_APPROVERS_KEY, []);
   if (approvers.length === 0 && localApprovers.length > 0) {
     approvers = localApprovers;
   }
@@ -314,30 +322,12 @@ async function rotateAutoBackups(): Promise<number> {
   try {
     let autoDocs: Array<{ id: string; createdAt: string; backupType: BackupType }> = [];
 
-    try {
-      const autoQuery = query(
-        collection(db, BACKUPS_COLLECTION),
-        where('backupType', '==', 'auto'),
-        orderBy('createdAt', 'desc')
-      );
-      const snap = await getDocs(autoQuery);
-      snap.forEach((docSnap) => {
-        const data = docSnap.data() as Partial<BackupRecord>;
-        // Double verification: strictly only 'auto' documents
-        if (data && data.backupType === 'auto') {
-          autoDocs.push({
-            id: docSnap.id,
-            createdAt: data.createdAt || '',
-            backupType: 'auto',
-          });
-        }
-      });
-    } catch (indexErr) {
-      // Fallback if composite index (backupType + createdAt) is not created yet
-      console.warn('Composite index fallback for auto backup rotation:', indexErr);
+    const runFallbackAutoQuery = async () => {
+      usedAutoBackupIndexFallback = true;
       const fallbackQuery = query(
         collection(db, BACKUPS_COLLECTION),
-        where('backupType', '==', 'auto')
+        where('backupType', '==', 'auto'),
+        limit(30)
       );
       const snap = await getDocs(fallbackQuery);
       snap.forEach((docSnap) => {
@@ -351,6 +341,35 @@ async function rotateAutoBackups(): Promise<number> {
         }
       });
       autoDocs.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+    };
+
+    if (usedAutoBackupIndexFallback) {
+      await runFallbackAutoQuery();
+    } else {
+      try {
+        const autoQuery = query(
+          collection(db, BACKUPS_COLLECTION),
+          where('backupType', '==', 'auto'),
+          orderBy('createdAt', 'desc'),
+          limit(30)
+        );
+        const snap = await getDocs(autoQuery);
+        snap.forEach((docSnap) => {
+          const data = docSnap.data() as Partial<BackupRecord>;
+          // Double verification: strictly only 'auto' documents
+          if (data && data.backupType === 'auto') {
+            autoDocs.push({
+              id: docSnap.id,
+              createdAt: data.createdAt || '',
+              backupType: 'auto',
+            });
+          }
+        });
+      } catch (indexErr) {
+        // Fallback if composite index (backupType + createdAt) is not created yet (remembered in memory)
+        console.warn('Composite index fallback for auto backup rotation:', indexErr);
+        await runFallbackAutoQuery();
+      }
     }
 
     const toDelete = autoDocs.slice(MAX_AUTO_BACKUPS);
@@ -391,7 +410,7 @@ export async function backupData(
     '_' +
     Math.random().toString(36).substring(2, 6);
 
-  const payload = await collectCoreBackupPayload();
+  const payload = await collectCoreBackupPayload(backupType);
 
   const record: BackupRecord = stripUndefinedDeep({
     id: backupId,
@@ -416,8 +435,10 @@ export async function backupData(
   });
 
   if (backupType === 'auto') {
+    const nowTs = Date.now();
+    lastAutoBackupTsMem = nowTs;
     try {
-      localStorage.setItem(LAST_AUTO_BACKUP_TS_KEY, String(Date.now()));
+      localStorage.setItem(LAST_AUTO_BACKUP_TS_KEY, String(nowTs));
     } catch {
       // Ignore storage error
     }
@@ -460,12 +481,16 @@ export async function triggerAutoBackupIfNeeded(
   try {
     const now = Date.now();
 
-    // Fast check against local timestamp & local cache first
+    // Fast check against in-memory & localStorage timestamp first (0 Firestore reads)
+    if (lastAutoBackupTsMem !== null && now - lastAutoBackupTsMem < AUTO_BACKUP_DEBOUNCE_MS) {
+      return { created: false, skippedReason: 'debounced-memory' };
+    }
     try {
       const lastTsRaw = localStorage.getItem(LAST_AUTO_BACKUP_TS_KEY);
       if (lastTsRaw) {
         const lastTs = Number(lastTsRaw);
         if (!Number.isNaN(lastTs) && now - lastTs < AUTO_BACKUP_DEBOUNCE_MS) {
+          lastAutoBackupTsMem = lastTs;
           return { created: false, skippedReason: 'debounced-local' };
         }
       }
@@ -473,28 +498,15 @@ export async function triggerAutoBackupIfNeeded(
       // Ignore storage read error
     }
 
-    // Check Firestore for most recent 'auto' backup
+    // Check Firestore for most recent 'auto' backup (memorizes composite index fallback to avoid 2x queries)
     let latestAutoCreatedAt: string | null = null;
     try {
-      try {
-        const latestAutoQuery = query(
-          collection(db, BACKUPS_COLLECTION),
-          where('backupType', '==', 'auto'),
-          orderBy('createdAt', 'desc'),
-          limit(1)
-        );
-        const snap = await getDocs(latestAutoQuery);
-        snap.forEach((docSnap) => {
-          const data = docSnap.data() as Partial<BackupRecord>;
-          if (data?.backupType === 'auto' && data.createdAt) {
-            latestAutoCreatedAt = data.createdAt;
-          }
-        });
-      } catch {
-        // Fallback query without composite orderBy
+      const runFallbackLatest = async () => {
+        usedAutoBackupIndexFallback = true;
         const fallbackQuery = query(
           collection(db, BACKUPS_COLLECTION),
-          where('backupType', '==', 'auto')
+          where('backupType', '==', 'auto'),
+          limit(30)
         );
         const snap = await getDocs(fallbackQuery);
         snap.forEach((docSnap) => {
@@ -507,6 +519,28 @@ export async function triggerAutoBackupIfNeeded(
             latestAutoCreatedAt = data.createdAt;
           }
         });
+      };
+
+      if (usedAutoBackupIndexFallback) {
+        await runFallbackLatest();
+      } else {
+        try {
+          const latestAutoQuery = query(
+            collection(db, BACKUPS_COLLECTION),
+            where('backupType', '==', 'auto'),
+            orderBy('createdAt', 'desc'),
+            limit(1)
+          );
+          const snap = await getDocs(latestAutoQuery);
+          snap.forEach((docSnap) => {
+            const data = docSnap.data() as Partial<BackupRecord>;
+            if (data?.backupType === 'auto' && data.createdAt) {
+              latestAutoCreatedAt = data.createdAt;
+            }
+          });
+        } catch {
+          await runFallbackLatest();
+        }
       }
     } catch (err) {
       // Check local backups if Firestore check fails
@@ -520,6 +554,7 @@ export async function triggerAutoBackupIfNeeded(
     if (latestAutoCreatedAt) {
       const latestMs = new Date(latestAutoCreatedAt).getTime();
       if (!Number.isNaN(latestMs) && now - latestMs < AUTO_BACKUP_DEBOUNCE_MS) {
+        lastAutoBackupTsMem = latestMs;
         try {
           localStorage.setItem(LAST_AUTO_BACKUP_TS_KEY, String(latestMs));
         } catch {

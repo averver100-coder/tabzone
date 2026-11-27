@@ -5,7 +5,7 @@
  */
 
 export const VITE_APP_BUILD_DATE: string =
-  (import.meta.env.VITE_APP_BUILD_DATE as string) || '2026.11.25';
+  (import.meta.env.VITE_APP_BUILD_DATE as string) || '2026.11.27';
 
 export const VITE_APP_BUILD_PATCH: string =
   (import.meta.env.VITE_APP_BUILD_PATCH as string) || '01';

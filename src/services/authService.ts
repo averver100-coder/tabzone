@@ -29,7 +29,87 @@ const STORAGE_KEYS = {
   CACHED_AUTH: 'tabzone_cached_auth',
   SSO_SUPERADMIN: 'sso_superadmin_active',
   TOKEN_EXPIRY: 'tabzone_auth_expiry',
+  WHITELIST_VERIFY_CACHE: 'tabzone_whitelist_verify_cache',
 };
+
+interface CachedWhitelistVerification {
+  isWhitelisted: boolean;
+  role: 'superadmin' | 'admin' | 'guest';
+  userData?: WhitelistUser;
+  verifiedAt: number;
+}
+
+const WHITELIST_VERIFY_TTL_MS = 12 * 60 * 60 * 1000; // 12 hours session cache
+const whitelistVerifyMemCache = new Map<string, CachedWhitelistVerification>();
+
+export function invalidateWhitelistVerificationCache(email?: string): void {
+  if (email) {
+    const normalized = email.trim().toLowerCase();
+    whitelistVerifyMemCache.delete(normalized);
+  } else {
+    whitelistVerifyMemCache.clear();
+  }
+  try {
+    if (typeof sessionStorage !== 'undefined') {
+      if (!email) {
+        sessionStorage.removeItem(STORAGE_KEYS.WHITELIST_VERIFY_CACHE);
+      } else {
+        const raw = sessionStorage.getItem(STORAGE_KEYS.WHITELIST_VERIFY_CACHE);
+        if (raw) {
+          const parsed = JSON.parse(raw) as Record<string, CachedWhitelistVerification>;
+          delete parsed[email.trim().toLowerCase()];
+          sessionStorage.setItem(STORAGE_KEYS.WHITELIST_VERIFY_CACHE, JSON.stringify(parsed));
+        }
+      }
+    }
+  } catch {
+    // Ignore storage error
+  }
+}
+
+function getCachedWhitelistVerification(email: string): CachedWhitelistVerification | null {
+  const normalized = email.trim().toLowerCase();
+  const now = Date.now();
+  const mem = whitelistVerifyMemCache.get(normalized);
+  if (mem && now - mem.verifiedAt < WHITELIST_VERIFY_TTL_MS) {
+    return mem;
+  }
+  try {
+    if (typeof sessionStorage !== 'undefined') {
+      const raw = sessionStorage.getItem(STORAGE_KEYS.WHITELIST_VERIFY_CACHE);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Record<string, CachedWhitelistVerification>;
+        const entry = parsed[normalized];
+        if (entry && now - entry.verifiedAt < WHITELIST_VERIFY_TTL_MS) {
+          whitelistVerifyMemCache.set(normalized, entry);
+          return entry;
+        }
+      }
+    }
+  } catch {
+    // Ignore storage error
+  }
+  return null;
+}
+
+function saveCachedWhitelistVerification(
+  email: string,
+  result: Omit<CachedWhitelistVerification, 'verifiedAt'>
+): void {
+  const normalized = email.trim().toLowerCase();
+  const entry: CachedWhitelistVerification = { ...result, verifiedAt: Date.now() };
+  whitelistVerifyMemCache.set(normalized, entry);
+  try {
+    if (typeof sessionStorage !== 'undefined') {
+      const raw = sessionStorage.getItem(STORAGE_KEYS.WHITELIST_VERIFY_CACHE);
+      const parsed = raw ? (JSON.parse(raw) as Record<string, CachedWhitelistVerification>) : {};
+      parsed[normalized] = entry;
+      sessionStorage.setItem(STORAGE_KEYS.WHITELIST_VERIFY_CACHE, JSON.stringify(parsed));
+    }
+  } catch {
+    // Ignore storage error
+  }
+}
 
 // Cookie utilities supporting cross-subdomain (.srider.kr) sharing and purge
 export const CookieManager = {
@@ -173,6 +253,7 @@ export function clearAuthSession() {
     localStorage.removeItem(STORAGE_KEYS.CACHED_AUTH);
     localStorage.removeItem(STORAGE_KEYS.TOKEN_EXPIRY);
     localStorage.removeItem(STORAGE_KEYS.SSO_SUPERADMIN);
+    invalidateWhitelistVerificationCache();
     sessionStorage.clear();
 
     CookieManager.clearAll('sso_superadmin');
@@ -186,8 +267,12 @@ export function clearAuthSession() {
 
 /**
  * Checks if the given email is whitelisted in Firestore or is Superadmin
+ * Reuses session-scoped positive verification cache unless forceRefresh is true.
  */
-export async function verifyUserWhitelist(email: string): Promise<{
+export async function verifyUserWhitelist(
+  email: string,
+  forceRefresh = false
+): Promise<{
   isWhitelisted: boolean;
   role: 'superadmin' | 'admin' | 'guest';
   userData?: WhitelistUser;
@@ -215,6 +300,18 @@ export async function verifyUserWhitelist(email: string): Promise<{
     };
   }
 
+  // Session cache fast-path (avoids redundant whitelist getDoc on background auth restoration)
+  if (!forceRefresh) {
+    const cached = getCachedWhitelistVerification(normalizedEmail);
+    if (cached && cached.isWhitelisted) {
+      return {
+        isWhitelisted: cached.isWhitelisted,
+        role: cached.role,
+        userData: cached.userData,
+      };
+    }
+  }
+
   try {
     // Check in Firestore whitelist collection
     const docId = normalizedEmail.replace(/[^a-zA-Z0-9]/g, '_');
@@ -223,13 +320,16 @@ export async function verifyUserWhitelist(email: string): Promise<{
 
     if (docSnap.exists()) {
       const data = docSnap.data() as WhitelistUser;
-      return {
+      const result = {
         isWhitelisted: true,
-        role: data.role === 'superadmin' ? 'superadmin' : 'admin',
+        role: (data.role === 'superadmin' ? 'superadmin' : 'admin') as 'superadmin' | 'admin',
         userData: data,
       };
+      saveCachedWhitelistVerification(normalizedEmail, result);
+      return result;
     }
 
+    invalidateWhitelistVerificationCache(normalizedEmail);
     return {
       isWhitelisted: false,
       role: 'guest',

@@ -75,6 +75,7 @@ import {
   fetchRentalSummaryCounts,
   getCachedCombinedRentals,
   getHasMoreReturnedRentals,
+  getLastActiveRentalsSyncTs,
   getLocalRentals,
   getRecommendedCart,
   isReturnedHistoryLoaded,
@@ -206,7 +207,11 @@ function AppContent() {
   const [isLoadingAuditLogs, setIsLoadingAuditLogs] = useState(false);
 
   const initialDataLoadedRef = useRef(false);
+  const devicesLoadedRef = useRef(false);
   const teachersApproversLoadedRef = useRef(false);
+  const isRefreshingRef = useRef(false);
+  const isSyncingActiveRef = useRef(false);
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Modals & Action State
   const [isRentalModalOpen, setIsRentalModalOpen] = useState(false);
@@ -217,8 +222,10 @@ function AppContent() {
   const [isSubmittingRental, setIsSubmittingRental] = useState(false);
   const [returningId, setReturningId] = useState<string | null>(null);
   const [actionNotice, setActionNotice] = useState<string | null>(null);
+  const [idleResetSignal, setIdleResetSignal] = useState(0);
 
   // Inactivity Kiosk ScreenSaver (30s)
+  // On idle transition, only resets local UI state in memory (0 Firestore reads).
   const isAnyModalOpen =
     isRentalModalOpen ||
     isLoginModalOpen ||
@@ -226,9 +233,14 @@ function AppContent() {
     isAuditLogsModalOpen ||
     isAnalyticsModalOpen;
 
+  const handleEnterIdle = useCallback(() => {
+    setIdleResetSignal((prev) => prev + 1);
+  }, []);
+
   const { isIdle, setIsIdle, wakeUp } = useIdleTimer({
     timeoutMs: 30000,
     disabled: isAnyModalOpen,
+    onIdle: handleEnterIdle,
   });
 
   // 1. App Startup: Connection test & SSO Restoration check
@@ -263,10 +275,21 @@ function AppContent() {
 
     // Deduplication guard to avoid concurrent race between checkRedirectAuth & onAuthStateChanged
     let authHandledUid: string | null = null;
-    const handleAuthOnce = async (u: User) => {
+    const handleAuthOnce = async (u: User, fromRestore = false) => {
       if (!u || authHandledUid === u.uid) return;
       authHandledUid = u.uid;
-      await handlePostAuthUser(u);
+      // Fast-path: if restored cached session already matches this Firebase user email,
+      // reuse cached session without re-querying Firestore whitelist on every boot/reload.
+      const normalizedEmail = (u.email || '').trim().toLowerCase();
+      if (
+        fromRestore &&
+        ssoUser &&
+        ssoUser.isWhitelisted &&
+        ssoUser.email.trim().toLowerCase() === normalizedEmail
+      ) {
+        return;
+      }
+      await handlePostAuthUser(u, { fromRestore });
     };
 
     // Check redirect auth result (for mobile/tablet browsers or redirect login)
@@ -275,7 +298,7 @@ function AppContent() {
         if (redirectUser) {
           setIsLoggingIn(true);
           setLoginStatusText('Google 리다이렉트 인증 완료, 권한 확인 중...');
-          await handleAuthOnce(redirectUser);
+          await handleAuthOnce(redirectUser, false);
         }
       })
       .catch((error) => {
@@ -298,7 +321,7 @@ function AppContent() {
     // Listen to Firebase Auth state
     const unsubscribeAuth = onAuthStateChanged(auth, async (firebaseUser) => {
       if (firebaseUser) {
-        await handleAuthOnce(firebaseUser);
+        await handleAuthOnce(firebaseUser, true);
       } else {
         authHandledUid = null;
         if (!ssoUser) {
@@ -310,6 +333,10 @@ function AppContent() {
 
     return () => {
       unsubscribeAuth();
+      if (toastTimerRef.current) {
+        clearTimeout(toastTimerRef.current);
+        toastTimerRef.current = null;
+      }
     };
   }, []);
 
@@ -320,8 +347,28 @@ function AppContent() {
     let wakeLock: any = null;
     let isMounted = true;
     let isCharging = true; // Default until Battery API responds
+    let retryTimerId: ReturnType<typeof setTimeout> | null = null;
+    let batteryObj: any = null;
+    let onChargingChangeHandler: (() => void) | null = null;
+
+    const clearRetryTimer = () => {
+      if (retryTimerId) {
+        clearTimeout(retryTimerId);
+        retryTimerId = null;
+      }
+    };
+
+    const scheduleWakeLockRetry = (delayMs: number) => {
+      clearRetryTimer();
+      if (!isMounted || !isCharging) return;
+      retryTimerId = setTimeout(() => {
+        retryTimerId = null;
+        void requestWakeLock();
+      }, delayMs);
+    };
 
     const releaseWakeLock = async () => {
+      clearRetryTimer();
       if (wakeLock && typeof wakeLock.release === 'function' && !wakeLock.released) {
         try {
           await wakeLock.release();
@@ -346,14 +393,14 @@ function AppContent() {
               wakeLock.addEventListener('release', () => {
                 wakeLock = null;
                 if (isMounted && isCharging) {
-                  setTimeout(requestWakeLock, 1000);
+                  scheduleWakeLockRetry(1000);
                 }
               });
             }
           }
         } catch (err) {
           if (isMounted && isCharging) {
-            setTimeout(requestWakeLock, 3000);
+            scheduleWakeLockRetry(3000);
           }
         }
       }
@@ -365,6 +412,7 @@ function AppContent() {
         .getBattery()
         .then((battery: any) => {
           if (!isMounted) return;
+          batteryObj = battery;
           isCharging = battery.charging;
 
           if (isCharging) {
@@ -383,6 +431,7 @@ function AppContent() {
             }
           };
 
+          onChargingChangeHandler = onChargingChange;
           battery.addEventListener('chargingchange', onChargingChange);
         })
         .catch(() => {
@@ -400,15 +449,17 @@ function AppContent() {
     };
 
     const handleUserInteraction = () => {
-      if (isCharging) {
+      if (isCharging && (!wakeLock || wakeLock.released)) {
         requestWakeLock();
       }
     };
 
-    // Periodic heartbeat check: only maintain wake lock while smart plug is charging
+    // Periodic WakeLock health check ONLY (no Firestore reads)
     const periodicTimer = setInterval(() => {
       if (isCharging) {
-        requestWakeLock();
+        if (!wakeLock || wakeLock.released) {
+          requestWakeLock();
+        }
       } else {
         releaseWakeLock();
       }
@@ -420,15 +471,25 @@ function AppContent() {
 
     return () => {
       isMounted = false;
+      clearRetryTimer();
       releaseWakeLock();
       clearInterval(periodicTimer);
+      if (batteryObj && onChargingChangeHandler) {
+        try {
+          batteryObj.removeEventListener('chargingchange', onChargingChangeHandler);
+        } catch {
+          // Ignore cleanup error
+        }
+      }
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       window.removeEventListener('pointerdown', handleUserInteraction);
       window.removeEventListener('touchstart', handleUserInteraction);
     };
   }, []);
 
-  // 2. Initial One-Shot Fetch (Essential Kiosk Data ONLY: active rentals + devices + summary counts)
+  // 2. Initial One-Shot Fetch (Essential Kiosk Data ONLY: active rentals + summary counts)
+  // Devices (60 docs), teachers, approvers, whitelist are served from 24h localStorage TTL cache
+  // and lazy-loaded only when their respective modal/tab is opened.
   // Zero real-time onSnapshot listeners and zero periodic Firestore polling.
   useEffect(() => {
     const unsubLocalDevices = addDevicesLocalListener((deviceList) => {
@@ -443,11 +504,7 @@ function AppContent() {
       initialDataLoadedRef.current = true;
       (async () => {
         try {
-          const [activeList, deviceList] = await Promise.all([
-            fetchActiveRentals(false),
-            fetchDevices(false),
-          ]);
-          setDevices(deviceList);
+          const activeList = await fetchActiveRentals(false);
           setRentals(getCachedCombinedRentals());
 
           // Fetch returned/total summary counts via getCountFromServer (1 aggregation read)
@@ -571,22 +628,53 @@ function AppContent() {
     [ensureReturnedRentalsLoaded]
   );
 
+  // Event-driven lightweight sync: called ONLY when user actually clicks Rental or Return
+  // after stale idle time (> 60s), ensuring fresh cart counts with 0 reads while idle.
+  const refreshActiveRentalsIfStale = useCallback(async () => {
+    const ACTIVE_STALE_MS = 60 * 1000;
+    if (Date.now() - getLastActiveRentalsSyncTs() < ACTIVE_STALE_MS) return;
+    if (isSyncingActiveRef.current) return;
+    isSyncingActiveRef.current = true;
+    try {
+      const activeList = await fetchActiveRentals(true);
+      setRentals(getCachedCombinedRentals());
+      setRentalSummaryCounts((prev) => ({
+        ...prev,
+        activeCount: activeList.length,
+        totalCount: activeList.length + prev.returnedCount,
+      }));
+    } catch (err) {
+      console.warn('Event-driven active rental sync notice:', err);
+    } finally {
+      isSyncingActiveRef.current = false;
+    }
+  }, []);
+
   const handleOpenRentalModal = useCallback(() => {
     setIsRentalModalOpen(true);
     void ensureTeachersAndApproversLoaded(false);
-  }, [ensureTeachersAndApproversLoaded]);
+    void refreshActiveRentalsIfStale();
+  }, [ensureTeachersAndApproversLoaded, refreshActiveRentalsIfStale]);
+
+  const handleOpenReturnModal = useCallback(() => {
+    void ensureApproversLoaded(false);
+    void refreshActiveRentalsIfStale();
+  }, [ensureApproversLoaded, refreshActiveRentalsIfStale]);
 
   const handleOpenWhitelistModal = useCallback(() => {
     setIsWhitelistModalOpen(true);
     void (async () => {
       try {
-        const [users, auditCount] = await Promise.all([
+        const [users, deviceList, auditCount] = await Promise.all([
           fetchWhitelist(false),
+          fetchDevices(false),
           fetchAuditLogsCount(false),
           ensureTeachersAndApproversLoaded(false),
           ensureReturnedRentalsLoaded(false),
         ]);
+        devicesLoadedRef.current = true;
         setWhitelistUsers(users);
+        setDevices(deviceList);
         setAuditLogsTotalCount(auditCount);
       } catch (err) {
         console.warn('Lazy fetch master management data notice:', err);
@@ -597,7 +685,7 @@ function AppContent() {
   const handleOpenAuditLogsModal = useCallback(() => {
     setIsAuditLogsModalOpen(true);
     setIsLoadingAuditLogs(true);
-    void fetchAuditLogs(50, false)
+    void fetchAuditLogs(30, false)
       .then((logs) => {
         setAuditLogs(logs);
       })
@@ -610,7 +698,7 @@ function AppContent() {
     setIsLoadingAuditLogs(true);
     try {
       const [logs, count] = await Promise.all([
-        fetchAuditLogs(50, true),
+        fetchAuditLogs(30, true),
         fetchAuditLogsCount(true),
       ]);
       setAuditLogs(logs);
@@ -628,29 +716,30 @@ function AppContent() {
     ]);
   }, [ensureReturnedRentalsLoaded, ensureTeachersAndApproversLoaded]);
 
-  // Manual Refresh button handler (On-demand one-shot sync for kiosk screen)
+  // Manual Refresh button handler (On-demand one-shot sync for kiosk screen; guarded by useRef)
   const handleManualRefresh = useCallback(async () => {
-    if (isRefreshingData) return;
+    if (isRefreshingRef.current) return;
+    isRefreshingRef.current = true;
     setIsRefreshingData(true);
     try {
-      const tasks: Promise<unknown>[] = [
-        fetchActiveRentals(true),
-        fetchDevices(true),
-      ];
+      const tasks: Promise<unknown>[] = [fetchActiveRentals(true)];
       if (isReturnedHistoryLoaded()) {
         tasks.push(fetchInitialReturnedRentals(RETURNED_HISTORY_PAGE_SIZE, true));
+      }
+      if (devicesLoadedRef.current) {
+        tasks.push(fetchDevices(true));
       }
       if (teachersApproversLoadedRef.current) {
         tasks.push(fetchTeachers(true), fetchApprovers(true));
       }
 
-      const [activeList, deviceList] = (await Promise.all(tasks)) as [
-        Rental[],
-        TabletDevice[],
-      ];
+      const results = await Promise.all(tasks);
+      const activeList = results[0] as Rental[];
       const counts = await fetchRentalSummaryCounts(true);
 
-      setDevices(deviceList);
+      if (devicesLoadedRef.current) {
+        setDevices(getLocalDevices());
+      }
       setRentals(getCachedCombinedRentals());
       setHasMoreReturned(getHasMoreReturnedRentals());
       setRentalSummaryCounts({
@@ -669,12 +758,13 @@ function AppContent() {
       console.warn('Manual refresh error:', err);
       showToast('⚠️ 새로고침 중 일시적인 오류가 발생했습니다.');
     } finally {
+      isRefreshingRef.current = false;
       setIsRefreshingData(false);
     }
-  }, [isRefreshingData]);
+  }, []);
 
   // Post-Authentication Handler with Whitelist Verification (Identical to devicecare)
-  const handlePostAuthUser = async (user: User) => {
+  const handlePostAuthUser = async (user: User, options?: { fromRestore?: boolean }) => {
     const userEmail = (user.email || '').trim().toLowerCase();
     if (!userEmail) {
       await signOutUser();
@@ -703,13 +793,15 @@ function AppContent() {
       setRejectedEmail(null);
       setIsLoginModalOpen(false);
       ensureBuiltinAdminsInDb().catch(() => {});
-      showToast(`${adminUser.displayName} 권한으로 로그인되었습니다.`);
+      if (!options?.fromRestore) {
+        showToast(`${adminUser.displayName} 권한으로 로그인되었습니다.`);
+      }
       return;
     }
 
-    // 2. Standard teacher whitelist check
+    // 2. Standard teacher whitelist check (reuses session cache on background restore; forces Firestore check on explicit login)
     setLoginStatusText('Firestore 최신 서버 화이트리스트 인가 권한을 확인하는 중...');
-    const verification = await verifyUserWhitelist(userEmail);
+    const verification = await verifyUserWhitelist(userEmail, !options?.fromRestore);
     if (verification.isWhitelisted) {
       const authUser: AuthUser = {
         uid: user.uid,
@@ -725,7 +817,9 @@ function AppContent() {
       setAuthError(null);
       setRejectedEmail(null);
       setIsLoginModalOpen(false);
-      showToast(`${authUser.displayName} 선생님 로그인 완료`);
+      if (!options?.fromRestore) {
+        showToast(`${authUser.displayName} 선생님 로그인 완료`);
+      }
     } else {
       // 3. Rejected: Not whitelisted -> Safe block & show exact devicecare notice
       await signOutUser();
@@ -748,7 +842,7 @@ function AppContent() {
       const user = await signInWithGooglePopup();
       if (user) {
         setLoginStatusText('Firestore 최신 서버 화이트리스트 인가 권한을 확인하는 중...');
-        await handlePostAuthUser(user);
+        await handlePostAuthUser(user, { fromRestore: false });
       }
     } catch (err: any) {
       console.warn('Google Popup Login Notice:', err);
@@ -834,10 +928,14 @@ function AppContent() {
     showToast('로그아웃되었습니다. (세션 및 도메인 쿠키 완전 삭제)');
   };
 
-  // Toast notice helper
+  // Toast notice helper (tracks timer to avoid leaks/overlap)
   const showToast = (text: string) => {
+    if (toastTimerRef.current) {
+      clearTimeout(toastTimerRef.current);
+    }
     setActionNotice(text);
-    setTimeout(() => {
+    toastTimerRef.current = setTimeout(() => {
+      toastTimerRef.current = null;
       setActionNotice(null);
     }, 3500);
   };
@@ -1138,7 +1236,8 @@ function AppContent() {
           isLoadingMoreReturned={isLoadingMoreReturned}
           hasMoreReturned={hasMoreReturned}
           onLoadMoreReturned={handleLoadMoreReturned}
-          onOpenReturnModal={() => void ensureApproversLoaded(false)}
+          onOpenReturnModal={handleOpenReturnModal}
+          idleResetSignal={idleResetSignal}
           onReturn={handleReturnRental}
           returningId={returningId}
         />

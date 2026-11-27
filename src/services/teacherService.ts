@@ -13,6 +13,8 @@ import { triggerAutoBackupIfNeeded } from './backupService';
 
 const TEACHERS_COLLECTION = 'teachers';
 const LOCAL_STORAGE_TEACHERS_KEY = 'tabzone_teachers_cache';
+const LOCAL_STORAGE_TEACHERS_TS_KEY = 'tabzone_teachers_cache_ts';
+const TEACHERS_CACHE_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
 
 // In-memory cache & deduplication (zero onSnapshot listeners)
 let cachedTeachers: Teacher[] | null = null;
@@ -53,8 +55,20 @@ export function getLocalTeachers(): Teacher[] {
 function saveLocalTeachers(teachers: Teacher[]) {
   try {
     localStorage.setItem(LOCAL_STORAGE_TEACHERS_KEY, JSON.stringify(teachers));
+    localStorage.setItem(LOCAL_STORAGE_TEACHERS_TS_KEY, String(Date.now()));
   } catch {
     // Ignore error
+  }
+}
+
+function isLocalTeachersCacheFresh(): boolean {
+  try {
+    const tsRaw = localStorage.getItem(LOCAL_STORAGE_TEACHERS_TS_KEY);
+    if (!tsRaw) return false;
+    const ts = Number(tsRaw);
+    return !Number.isNaN(ts) && Date.now() - ts < TEACHERS_CACHE_TTL_MS;
+  } catch {
+    return false;
   }
 }
 
@@ -70,6 +84,13 @@ export function setCachedTeachersFromRestore(teachers: Teacher[]) {
 export async function fetchTeachers(forceRefresh = false): Promise<Teacher[]> {
   if (!forceRefresh && cachedTeachers !== null) {
     return cachedTeachers;
+  }
+  if (!forceRefresh && isLocalTeachersCacheFresh()) {
+    const local = getLocalTeachers();
+    if (local.length > 0) {
+      cachedTeachers = local;
+      return local;
+    }
   }
   if (!forceRefresh && teachersFetchInFlight) {
     return teachersFetchInFlight;

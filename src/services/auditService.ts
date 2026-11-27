@@ -132,11 +132,11 @@ export async function fetchAuditLogsCount(forceRefresh = false): Promise<number>
 }
 
 /**
- * Lazy one-shot fetch of recent audit logs using getDocs + orderBy + limit(50).
+ * Lazy one-shot fetch of recent audit logs using getDocs + orderBy + limit(30).
  * Replaces full-collection onSnapshot to eliminate massive unnecessary reads.
  */
 export async function fetchAuditLogs(
-  maxEntries = 50,
+  maxEntries = 30,
   forceRefresh = false
 ): Promise<AuditLog[]> {
   if (!forceRefresh && cachedAuditLogs !== null) {

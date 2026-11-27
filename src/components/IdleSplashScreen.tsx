@@ -18,12 +18,7 @@ interface IdleSplashScreenProps {
   rentals: Rental[];
 }
 
-export const IdleSplashScreen: React.FC<IdleSplashScreenProps> = ({
-  isOpen,
-  onWakeUp,
-  onOpenRental,
-  rentals,
-}) => {
+const SplashLiveClock = React.memo(() => {
   const [currentTime, setCurrentTime] = useState<string>('');
   const [currentDate, setCurrentDate] = useState<string>('');
 
@@ -49,6 +44,27 @@ export const IdleSplashScreen: React.FC<IdleSplashScreenProps> = ({
     return () => clearInterval(interval);
   }, []);
 
+  return (
+    <div className="text-right">
+      <div className="text-2xl sm:text-3xl font-black tracking-wider font-mono text-transparent bg-clip-text bg-gradient-to-r from-white via-slate-100 to-amber-200">
+        {currentTime}
+      </div>
+      <div className="text-xs sm:text-sm text-slate-400 font-medium flex items-center justify-end gap-1.5 mt-0.5">
+        <Clock className="w-3.5 h-3.5 text-amber-400" />
+        <span>{currentDate}</span>
+      </div>
+    </div>
+  );
+});
+
+SplashLiveClock.displayName = 'SplashLiveClock';
+
+export const IdleSplashScreen: React.FC<IdleSplashScreenProps> = React.memo(({
+  isOpen,
+  onWakeUp,
+  onOpenRental,
+  rentals,
+}) => {
   if (!isOpen) return null;
 
   // Calculate cart capacities and available tablet counts
@@ -98,15 +114,7 @@ export const IdleSplashScreen: React.FC<IdleSplashScreenProps> = ({
         </div>
 
         {/* Date & Time Widget */}
-        <div className="text-right">
-          <div className="text-2xl sm:text-3xl font-black tracking-wider font-mono text-transparent bg-clip-text bg-gradient-to-r from-white via-slate-100 to-amber-200">
-            {currentTime}
-          </div>
-          <div className="text-xs sm:text-sm text-slate-400 font-medium flex items-center justify-end gap-1.5 mt-0.5">
-            <Clock className="w-3.5 h-3.5 text-amber-400" />
-            <span>{currentDate}</span>
-          </div>
-        </div>
+        <SplashLiveClock />
       </header>
 
       {/* CENTER CONTENT: Brand Logo, Headline & Prominent Rental CTA */}
@@ -264,4 +272,6 @@ export const IdleSplashScreen: React.FC<IdleSplashScreenProps> = ({
       </footer>
     </div>
   );
-};
+});
+
+IdleSplashScreen.displayName = 'IdleSplashScreen';

@@ -13,6 +13,8 @@ import { triggerAutoBackupIfNeeded } from './backupService';
 
 const APPROVERS_COLLECTION = 'approvers';
 const LOCAL_STORAGE_APPROVERS_KEY = 'tabzone_approvers_cache';
+const LOCAL_STORAGE_APPROVERS_TS_KEY = 'tabzone_approvers_cache_ts';
+const APPROVERS_CACHE_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
 
 // In-memory cache & deduplication (zero onSnapshot listeners)
 let cachedApprovers: Approver[] | null = null;
@@ -40,8 +42,20 @@ export function getLocalApprovers(): Approver[] {
 function saveLocalApprovers(approvers: Approver[]) {
   try {
     localStorage.setItem(LOCAL_STORAGE_APPROVERS_KEY, JSON.stringify(approvers));
+    localStorage.setItem(LOCAL_STORAGE_APPROVERS_TS_KEY, String(Date.now()));
   } catch {
     // Ignore error
+  }
+}
+
+function isLocalApproversCacheFresh(): boolean {
+  try {
+    const tsRaw = localStorage.getItem(LOCAL_STORAGE_APPROVERS_TS_KEY);
+    if (!tsRaw) return false;
+    const ts = Number(tsRaw);
+    return !Number.isNaN(ts) && Date.now() - ts < APPROVERS_CACHE_TTL_MS;
+  } catch {
+    return false;
   }
 }
 
@@ -56,6 +70,13 @@ export function setCachedApproversFromRestore(approvers: Approver[]) {
 export async function fetchApprovers(forceRefresh = false): Promise<Approver[]> {
   if (!forceRefresh && cachedApprovers !== null) {
     return cachedApprovers;
+  }
+  if (!forceRefresh && isLocalApproversCacheFresh()) {
+    const local = getLocalApprovers();
+    if (local.length > 0) {
+      cachedApprovers = local;
+      return local;
+    }
   }
   if (!forceRefresh && approversFetchInFlight) {
     return approversFetchInFlight;

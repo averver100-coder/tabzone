@@ -9,8 +9,8 @@
  *    never falls back to cached screens—renders "네트워크 접근이 거부되었습니다".
  */
 
-const APP_VERSION = 'V2026.11.25.01';
-const CACHE_NAME = 'tabzone-cache-V2026.11.25.01';
+const APP_VERSION = 'V2026.11.27.01';
+const CACHE_NAME = 'tabzone-cache-V2026.11.27.01';
 
 const ACCESS_DENIED_HTML = `<!DOCTYPE html>
 <html lang="ko">

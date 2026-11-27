@@ -15,7 +15,9 @@ import { triggerAutoBackupIfNeeded } from './backupService';
 
 const DEVICES_COLLECTION = 'devices';
 const LOCAL_STORAGE_DEVICES_KEY = 'tabzone_devices_cache';
+const LOCAL_STORAGE_DEVICES_TS_KEY = 'tabzone_devices_cache_ts';
 const DEVICES_SEEDED_KEY = 'tabzone_devices_seeded_v1';
+const DEVICES_CACHE_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours (rarely changing asset inventory)
 
 // In-memory cache & deduplication state (zero onSnapshot listeners)
 let cachedDevices: TabletDevice[] | null = null;
@@ -76,8 +78,21 @@ export function getLocalDevices(): TabletDevice[] {
 function saveLocalDevices(devices: TabletDevice[]) {
   try {
     localStorage.setItem(LOCAL_STORAGE_DEVICES_KEY, JSON.stringify(devices));
+    localStorage.setItem(LOCAL_STORAGE_DEVICES_TS_KEY, String(Date.now()));
   } catch {
     // Ignore error
+  }
+}
+
+function isLocalDevicesCacheFresh(): boolean {
+  try {
+    const tsRaw = localStorage.getItem(LOCAL_STORAGE_DEVICES_TS_KEY);
+    if (!tsRaw) return false;
+    const ts = Number(tsRaw);
+    if (Number.isNaN(ts)) return false;
+    return Date.now() - ts < DEVICES_CACHE_TTL_MS;
+  } catch {
+    return false;
   }
 }
 
@@ -165,6 +180,14 @@ export async function fetchDevicesCount(forceRefresh = false): Promise<number> {
 export async function fetchDevices(forceRefresh = false): Promise<TabletDevice[]> {
   if (!forceRefresh && cachedDevices !== null) {
     return cachedDevices;
+  }
+  if (!forceRefresh && isLocalDevicesCacheFresh()) {
+    const local = getLocalDevices();
+    if (local.length > 0) {
+      cachedDevices = local;
+      cachedDevicesCount = local.length;
+      return local;
+    }
   }
   if (!forceRefresh && devicesFetchInFlight) {
     return devicesFetchInFlight;

@@ -47,11 +47,16 @@ let lastReturnedDocCursor: QueryDocumentSnapshot<DocumentData> | null = null;
 let usedFallbackReturnedQuery = false;
 
 let cachedSummaryCounts: RentalSummaryCounts | null = null;
+let lastActiveRentalsSyncTs = 0;
 
 let activeFetchInFlight: Promise<Rental[]> | null = null;
 let returnedInitialFetchInFlight: Promise<ReturnedRentalsPageResult> | null = null;
 let returnedMoreFetchInFlight: Promise<ReturnedRentalsPageResult> | null = null;
 let summaryCountsInFlight: Promise<RentalSummaryCounts> | null = null;
+
+export function getLastActiveRentalsSyncTs(): number {
+  return lastActiveRentalsSyncTs;
+}
 
 function sortRentalsDesc(list: Rental[]): Rental[] {
   return [...list].sort((a, b) => {
@@ -133,6 +138,7 @@ export function setCachedRentalsFromRestore(allRentals: Rental[]): void {
     returnedCount: cachedReturnedRentals.length,
     totalCount: sorted.length,
   };
+  lastActiveRentalsSyncTs = Date.now();
   saveLocalRentals(sorted);
 }
 
@@ -165,6 +171,7 @@ export async function fetchActiveRentals(forceRefresh = false): Promise<Rental[]
 
       const sorted = sortRentalsDesc(list);
       cachedActiveRentals = sorted;
+      lastActiveRentalsSyncTs = Date.now();
 
       // Keep local summary counts aligned with actual active count
       if (cachedSummaryCounts) {

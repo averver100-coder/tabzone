@@ -21,7 +21,7 @@ import {
   X,
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Approver, CartType, Rental } from '../types';
 import { ReturnConfirmModal } from './ReturnConfirmModal';
 import { WeeklyRentalChart } from './WeeklyRentalChart';
@@ -40,6 +40,7 @@ interface RentalListProps {
   hasMoreReturned?: boolean;
   onLoadMoreReturned?: () => Promise<void> | void;
   onOpenReturnModal?: () => void;
+  idleResetSignal?: number;
 
   onReturn: (
     rental: Rental,
@@ -58,6 +59,7 @@ export const RentalList: React.FC<RentalListProps> = ({
   hasMoreReturned = false,
   onLoadMoreReturned,
   onOpenReturnModal,
+  idleResetSignal = 0,
 
   onReturn,
   returningId,
@@ -68,6 +70,25 @@ export const RentalList: React.FC<RentalListProps> = ({
   const [returnTargetRental, setReturnTargetRental] = useState<Rental | null>(null);
   const [recentlyReturnedIds, setRecentlyReturnedIds] = useState<Set<string>>(new Set());
   const [expandedReturnIds, setExpandedReturnIds] = useState<Set<string>>(new Set());
+  const returnHighlightTimersRef = useRef<Array<ReturnType<typeof setTimeout>>>([]);
+
+  // Clean up highlight timers on unmount
+  useEffect(() => {
+    return () => {
+      returnHighlightTimersRef.current.forEach((t) => clearTimeout(t));
+      returnHighlightTimersRef.current = [];
+    };
+  }, []);
+
+  // Reset UI filters/tabs purely in memory when returning to idle screensaver (0 Firestore reads)
+  useEffect(() => {
+    if (idleResetSignal > 0) {
+      setActiveTab('active');
+      setFilterCart('ALL');
+      setSearchQuery('');
+      setExpandedReturnIds(new Set());
+    }
+  }, [idleResetSignal]);
 
   const handleSelectTab = (tab: 'active' | 'returned' | 'all') => {
     setActiveTab(tab);
@@ -96,13 +117,14 @@ export const RentalList: React.FC<RentalListProps> = ({
     setReturnTargetRental(null);
 
     // Auto-remove highlight after 12 seconds
-    setTimeout(() => {
+    const timerId = setTimeout(() => {
       setRecentlyReturnedIds((prev) => {
         const next = new Set(prev);
         next.delete(rental.id);
         return next;
       });
     }, 12000);
+    returnHighlightTimersRef.current.push(timerId);
   };
   const [visibleCount, setVisibleCount] = useState<number>(30);
 

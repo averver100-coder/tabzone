@@ -140,7 +140,8 @@ function NetworkFirstGate() {
 
     const handlePageShow = (e: PageTransitionEvent) => {
       if (e.persisted) {
-        setAccessState('checking');
+        // Re-verify WAF/network access in background without unmounting <App />
+        // so kiosk wake-up does not reset in-memory state or re-read Firestore.
         verifyServerAccess();
       }
     };

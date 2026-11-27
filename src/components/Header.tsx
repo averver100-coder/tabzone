@@ -25,18 +25,8 @@ interface HeaderProps {
   isRefreshing?: boolean;
 }
 
-export const Header: React.FC<HeaderProps> = ({
-  currentUser,
-  onOpenLogin,
-  onOpenWhitelist,
-  onOpenAuditLogs,
-  onLogout,
-  onTriggerScreensaver,
-  onRefresh,
-  isRefreshing = false,
-}) => {
+const HeaderLiveClock = React.memo(() => {
   const [currentTime, setCurrentTime] = useState<string>('');
-  const [isFullscreen, setIsFullscreen] = useState(false);
 
   useEffect(() => {
     const updateClock = () => {
@@ -55,6 +45,37 @@ export const Header: React.FC<HeaderProps> = ({
     const interval = setInterval(updateClock, 1000);
     return () => clearInterval(interval);
   }, []);
+
+  return (
+    <div
+      className="flex items-center gap-2 px-3 py-1.5 sm:py-2 rounded-2xl shrink-0 bg-gradient-to-r from-blue-600 via-indigo-600 to-violet-600 shadow-md shadow-indigo-600/20 text-white border border-white/20 select-none transition-all duration-300"
+    >
+      <div className="w-5 h-5 rounded-lg bg-white/20 flex items-center justify-center backdrop-blur-xs shrink-0">
+        <Clock className="w-3.5 h-3.5 text-white" />
+      </div>
+      <span className="text-xs font-black tracking-tight text-white/95 whitespace-nowrap font-mono">
+        {currentTime || '시각 동기화 중...'}
+      </span>
+      <span className="hidden sm:inline-block px-1.5 py-0.5 rounded-full bg-white/20 text-white text-[10px] font-bold whitespace-nowrap">
+        LIVE
+      </span>
+    </div>
+  );
+});
+
+HeaderLiveClock.displayName = 'HeaderLiveClock';
+
+export const Header: React.FC<HeaderProps> = React.memo(({
+  currentUser,
+  onOpenLogin,
+  onOpenWhitelist,
+  onOpenAuditLogs,
+  onLogout,
+  onTriggerScreensaver,
+  onRefresh,
+  isRefreshing = false,
+}) => {
+  const [isFullscreen, setIsFullscreen] = useState(false);
 
   useEffect(() => {
     const handleFullscreenChange = () => {
@@ -114,19 +135,7 @@ export const Header: React.FC<HeaderProps> = ({
         </div>
 
         {/* Center Clock & Status Indicator (그라데이션 버튼 디자인) */}
-        <div
-          className="flex items-center gap-2 px-3 py-1.5 sm:py-2 rounded-2xl shrink-0 bg-gradient-to-r from-blue-600 via-indigo-600 to-violet-600 shadow-md shadow-indigo-600/20 text-white border border-white/20 select-none transition-all duration-300"
-        >
-          <div className="w-5 h-5 rounded-lg bg-white/20 flex items-center justify-center backdrop-blur-xs shrink-0">
-            <Clock className="w-3.5 h-3.5 text-white" />
-          </div>
-          <span className="text-xs font-black tracking-tight text-white/95 whitespace-nowrap font-mono">
-            {currentTime || '시각 동기화 중...'}
-          </span>
-          <span className="hidden sm:inline-block px-1.5 py-0.5 rounded-full bg-white/20 text-white text-[10px] font-bold whitespace-nowrap">
-            LIVE
-          </span>
-        </div>
+        <HeaderLiveClock />
 
         {/* Action Controls & User Account */}
         <div className="flex flex-wrap items-center justify-end gap-1.5 sm:gap-2 min-w-0 max-w-full ml-auto">
@@ -226,4 +235,6 @@ export const Header: React.FC<HeaderProps> = ({
       </div>
     </header>
   );
-};
+});
+
+Header.displayName = 'Header';

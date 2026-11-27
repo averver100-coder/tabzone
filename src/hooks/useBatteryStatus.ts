@@ -20,6 +20,7 @@ export function useBatteryStatus(): BatteryStatus {
   useEffect(() => {
     let isMounted = true;
     let batteryObj: any = null;
+    let updateHandler: (() => void) | null = null;
 
     if (typeof navigator !== 'undefined' && 'getBattery' in (navigator as any)) {
       (navigator as any)
@@ -37,6 +38,7 @@ export function useBatteryStatus(): BatteryStatus {
             });
           };
 
+          updateHandler = update;
           update();
 
           b.addEventListener('chargingchange', update);
@@ -50,6 +52,14 @@ export function useBatteryStatus(): BatteryStatus {
 
     return () => {
       isMounted = false;
+      if (batteryObj && updateHandler) {
+        try {
+          batteryObj.removeEventListener('chargingchange', updateHandler);
+          batteryObj.removeEventListener('levelchange', updateHandler);
+        } catch {
+          // Ignore cleanup errors
+        }
+      }
     };
   }, []);
 

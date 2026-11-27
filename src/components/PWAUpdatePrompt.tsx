@@ -8,14 +8,16 @@ const RECENT_UPDATE_KEY = 'pwa_update_recently';
 const DISMISSED_VERSION_KEY = 'pwa_dismissed_version';
 // 업데이트 시도 직후 60초간 반복 알림 억제 가드
 const RECENT_WINDOW_MS = 60 * 1000;
-// 합리적인 백그라운드 버전 확인 주기 (15분)
-const BACKGROUND_CHECK_INTERVAL_MS = 15 * 60 * 1000;
+// 합리적인 백그라운드 버전 확인 주기 (60분, 대기 중 과도한 폴링 방지)
+const BACKGROUND_CHECK_INTERVAL_MS = 60 * 60 * 1000;
 
 export const PWAUpdatePrompt: React.FC = () => {
   const [isApplying, setIsApplying] = useState(false);
   const [showPrompt, setShowPrompt] = useState(false);
   const [detectedVersion, setDetectedVersion] = useState<string | null>(null);
   const isVerifyingRef = useRef(false);
+  const isApplyingRef = useRef(false);
+  const swRegRef = useRef<ServiceWorkerRegistration | null>(null);
 
   // 1. 중복 알림 및 무한 새로고침 루프 방지 가드
   const isRecentlyUpdated = useCallback((): boolean => {
@@ -87,23 +89,14 @@ export const PWAUpdatePrompt: React.FC = () => {
     [isRecentlyUpdated, verifyRealReleaseUpdate]
   );
 
-  // 3. virtual:pwa-register/react 공식 훅 연결
+  // 3. virtual:pwa-register/react 공식 훅 연결 (누수 방지를 위해 타이머는 별도 useEffect에서 단일 관리)
   const {
     needRefresh: [needRefresh, setNeedRefresh],
     updateServiceWorker,
   } = useRegisterSW({
     onRegisteredSW(_swScriptUrl, registration) {
       if (registration) {
-        const interval = setInterval(() => {
-          if (!isRecentlyUpdated()) {
-            registration.update().catch(() => {});
-            checkAndTriggerPrompt(false);
-          }
-        }, BACKGROUND_CHECK_INTERVAL_MS);
-
-        return () => {
-          clearInterval(interval);
-        };
+        swRegRef.current = registration;
       }
     },
     onRegisterError(error) {
@@ -111,7 +104,7 @@ export const PWAUpdatePrompt: React.FC = () => {
     },
   });
 
-  // 4. 앱 최초 실행 시 1회 및 온건한 주기 백그라운드 버전 대조 (SW 미등록 환경 포함)
+  // 4. 앱 최초 실행 시 1회 및 온건한 단일 주기 백그라운드 버전 대조 (언마운트 시 확실히 cleanup)
   useEffect(() => {
     if (isRecentlyUpdated()) return;
 
@@ -120,6 +113,9 @@ export const PWAUpdatePrompt: React.FC = () => {
     }, 1500);
 
     const bgTimer = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      if (isRecentlyUpdated()) return;
+      swRegRef.current?.update().catch(() => {});
       checkAndTriggerPrompt(false);
     }, BACKGROUND_CHECK_INTERVAL_MS);
 
@@ -159,11 +155,13 @@ export const PWAUpdatePrompt: React.FC = () => {
       });
   }, [needRefresh, setNeedRefresh, isRecentlyUpdated, verifyRealReleaseUpdate]);
 
-  // 6. Controller Change 감지 시 1회만 깔끔하게 페이지 리로드
+  // 6. Controller Change 감지 시 사용자가 명시적으로 업데이트를 적용 중일 때만 1회 리로드
+  // (무인 대기 키오스크에서 SW 활성화로 인한 예기치 않은 자동 리로드 및 DB 재조회 원천 차단)
   useEffect(() => {
     if (typeof window === 'undefined' || !('serviceWorker' in navigator)) return;
     let hasReloaded = false;
     const handleControllerChange = () => {
+      if (!isApplyingRef.current) return;
       if (!hasReloaded) {
         hasReloaded = true;
         try {
@@ -224,7 +222,8 @@ export const PWAUpdatePrompt: React.FC = () => {
 
   // 8. 원클릭 업데이트 적용 핸들러 (캐시 정리 + SKIP_WAITING + 리로드)
   const handleUpdate = async () => {
-    if (isApplying) return;
+    if (isApplying || isApplyingRef.current) return;
+    isApplyingRef.current = true;
     setIsApplying(true);
 
     try {

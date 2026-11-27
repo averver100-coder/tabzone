@@ -9,11 +9,18 @@ import {
 import { db } from '../lib/firebase';
 import { WhitelistUser } from '../types';
 import { createAuditLog } from './auditService';
-import { BUILTIN_ADMIN_EMAILS, isBuiltinAdmin, SUPER_ADMIN_EMAIL } from './authService';
+import {
+  BUILTIN_ADMIN_EMAILS,
+  invalidateWhitelistVerificationCache,
+  isBuiltinAdmin,
+  SUPER_ADMIN_EMAIL,
+} from './authService';
 import { triggerAutoBackupIfNeeded } from './backupService';
 
 const WHITELIST_COLLECTION = 'whitelist';
 const LOCAL_STORAGE_WHITELIST_KEY = 'tabzone_whitelist_cache';
+const LOCAL_STORAGE_WHITELIST_TS_KEY = 'tabzone_whitelist_cache_ts';
+const WHITELIST_CACHE_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
 
 // In-memory cache & deduplication (zero onSnapshot listeners)
 let cachedWhitelist: WhitelistUser[] | null = null;
@@ -57,8 +64,20 @@ export function getLocalWhitelist(): WhitelistUser[] {
 function saveLocalWhitelist(users: WhitelistUser[]) {
   try {
     localStorage.setItem(LOCAL_STORAGE_WHITELIST_KEY, JSON.stringify(users));
+    localStorage.setItem(LOCAL_STORAGE_WHITELIST_TS_KEY, String(Date.now()));
   } catch {
     // Ignore storage errors
+  }
+}
+
+function isLocalWhitelistCacheFresh(): boolean {
+  try {
+    const tsRaw = localStorage.getItem(LOCAL_STORAGE_WHITELIST_TS_KEY);
+    if (!tsRaw) return false;
+    const ts = Number(tsRaw);
+    return !Number.isNaN(ts) && Date.now() - ts < WHITELIST_CACHE_TTL_MS;
+  } catch {
+    return false;
   }
 }
 
@@ -75,6 +94,13 @@ export function setCachedWhitelistFromRestore(users: WhitelistUser[]) {
 export async function fetchWhitelist(forceRefresh = false): Promise<WhitelistUser[]> {
   if (!forceRefresh && cachedWhitelist !== null) {
     return cachedWhitelist;
+  }
+  if (!forceRefresh && isLocalWhitelistCacheFresh()) {
+    const local = getLocalWhitelist();
+    if (local.length > 0) {
+      cachedWhitelist = local;
+      return local;
+    }
   }
   if (!forceRefresh && whitelistFetchInFlight) {
     return whitelistFetchInFlight;
@@ -140,6 +166,7 @@ export async function addWhitelistUser(
   const finalList = ensureAdmins(currentLocal);
   cachedWhitelist = finalList;
   saveLocalWhitelist(finalList);
+  invalidateWhitelistVerificationCache(normalizedEmail);
 
   try {
     await setDoc(docRef, userData);
@@ -179,6 +206,7 @@ export async function removeWhitelistUser(
   );
   cachedWhitelist = updatedLocal;
   saveLocalWhitelist(updatedLocal);
+  invalidateWhitelistVerificationCache(normalizedEmail);
 
   try {
     await deleteDoc(docRef);
