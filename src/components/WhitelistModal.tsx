@@ -539,22 +539,22 @@ export const WhitelistModal: React.FC<WhitelistModalProps> = ({
           </button>
         </div>
 
-        {/* Tab Selection */}
-        <div className="px-6 pt-3 bg-slate-50 border-b border-slate-200 flex items-center gap-2 shrink-0 overflow-x-auto select-none">
+        {/* Tab Selection (No horizontal scroll: responsive flex-wrap layout) */}
+        <div className="px-4 sm:px-6 py-2.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center gap-1.5 shrink-0 overflow-x-hidden select-none">
           <button
             type="button"
             onClick={() => {
               setActiveTab('rentals');
               setMsg(null);
             }}
-            className={`h-12 px-4 sm:px-5 rounded-t-2xl text-xs sm:text-sm font-black transition cursor-pointer flex items-center gap-2 border-b-2 whitespace-nowrap ${
+            className={`min-w-0 max-w-full min-h-9 sm:min-h-10 px-2.5 sm:px-3.5 py-1.5 rounded-xl text-xs font-black transition cursor-pointer flex items-center justify-center gap-1.5 border leading-tight ${
               activeTab === 'rentals'
-                ? 'border-indigo-600 bg-white text-indigo-900 shadow-xs'
-                : 'border-transparent text-slate-500 hover:text-slate-800'
+                ? 'border-indigo-600 bg-white text-indigo-900 shadow-xs ring-1 ring-indigo-600/20'
+                : 'border-slate-200/80 bg-white/50 text-slate-600 hover:bg-white hover:text-slate-900'
             }`}
           >
-            <Edit3 className="w-4 h-4 text-indigo-600" />
-            <span>대여/반납 내역 수정 ({rentals.length})</span>
+            <Edit3 className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-indigo-600 shrink-0" />
+            <span className="truncate">대여/반납 내역 수정 ({rentals.length})</span>
           </button>
 
           <button
@@ -563,14 +563,14 @@ export const WhitelistModal: React.FC<WhitelistModalProps> = ({
               setActiveTab('devices');
               setMsg(null);
             }}
-            className={`h-12 px-4 sm:px-5 rounded-t-2xl text-xs sm:text-sm font-black transition cursor-pointer flex items-center gap-2 border-b-2 whitespace-nowrap ${
+            className={`min-w-0 max-w-full min-h-9 sm:min-h-10 px-2.5 sm:px-3.5 py-1.5 rounded-xl text-xs font-black transition cursor-pointer flex items-center justify-center gap-1.5 border leading-tight ${
               activeTab === 'devices'
-                ? 'border-sky-600 bg-white text-sky-900 shadow-xs'
-                : 'border-transparent text-slate-500 hover:text-slate-800'
+                ? 'border-sky-600 bg-white text-sky-900 shadow-xs ring-1 ring-sky-600/20'
+                : 'border-slate-200/80 bg-white/50 text-slate-600 hover:bg-white hover:text-slate-900'
             }`}
           >
-            <Tablet className="w-4 h-4 text-sky-600" />
-            <span>기기리스트 관리 ({devices.length})</span>
+            <Tablet className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-sky-600 shrink-0" />
+            <span className="truncate">기기리스트 관리 ({devices.length})</span>
           </button>
 
           <button
@@ -579,14 +579,14 @@ export const WhitelistModal: React.FC<WhitelistModalProps> = ({
               setActiveTab('approvers');
               setMsg(null);
             }}
-            className={`h-12 px-4 sm:px-5 rounded-t-2xl text-xs sm:text-sm font-black transition cursor-pointer flex items-center gap-2 border-b-2 whitespace-nowrap ${
+            className={`min-w-0 max-w-full min-h-9 sm:min-h-10 px-2.5 sm:px-3.5 py-1.5 rounded-xl text-xs font-black transition cursor-pointer flex items-center justify-center gap-1.5 border leading-tight ${
               activeTab === 'approvers'
-                ? 'border-blue-600 bg-white text-blue-900 shadow-xs'
-                : 'border-transparent text-slate-500 hover:text-slate-800'
+                ? 'border-blue-600 bg-white text-blue-900 shadow-xs ring-1 ring-blue-600/20'
+                : 'border-slate-200/80 bg-white/50 text-slate-600 hover:bg-white hover:text-slate-900'
             }`}
           >
-            <FolderLock className="w-4 h-4 text-blue-600" />
-            <span>대여/반납 승인자 관리 ({approvers.length})</span>
+            <FolderLock className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-blue-600 shrink-0" />
+            <span className="truncate">대여/반납 승인자 관리 ({approvers.length})</span>
           </button>
 
           <button
@@ -595,14 +595,14 @@ export const WhitelistModal: React.FC<WhitelistModalProps> = ({
               setActiveTab('teachers');
               setMsg(null);
             }}
-            className={`h-12 px-4 sm:px-5 rounded-t-2xl text-xs sm:text-sm font-black transition cursor-pointer flex items-center gap-2 border-b-2 whitespace-nowrap ${
+            className={`min-w-0 max-w-full min-h-9 sm:min-h-10 px-2.5 sm:px-3.5 py-1.5 rounded-xl text-xs font-black transition cursor-pointer flex items-center justify-center gap-1.5 border leading-tight ${
               activeTab === 'teachers'
-                ? 'border-emerald-600 bg-white text-emerald-900 shadow-xs'
-                : 'border-transparent text-slate-500 hover:text-slate-800'
+                ? 'border-emerald-600 bg-white text-emerald-900 shadow-xs ring-1 ring-emerald-600/20'
+                : 'border-slate-200/80 bg-white/50 text-slate-600 hover:bg-white hover:text-slate-900'
             }`}
           >
-            <GraduationCap className="w-4 h-4 text-emerald-600" />
-            <span>담당 교사 관리 ({teachers.length})</span>
+            <GraduationCap className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-emerald-600 shrink-0" />
+            <span className="truncate">담당 교사 관리 ({teachers.length})</span>
           </button>
 
           <button
@@ -611,14 +611,14 @@ export const WhitelistModal: React.FC<WhitelistModalProps> = ({
               setActiveTab('whitelist');
               setMsg(null);
             }}
-            className={`h-12 px-4 sm:px-5 rounded-t-2xl text-xs sm:text-sm font-black transition cursor-pointer flex items-center gap-2 border-b-2 whitespace-nowrap ${
+            className={`min-w-0 max-w-full min-h-9 sm:min-h-10 px-2.5 sm:px-3.5 py-1.5 rounded-xl text-xs font-black transition cursor-pointer flex items-center justify-center gap-1.5 border leading-tight ${
               activeTab === 'whitelist'
-                ? 'border-purple-600 bg-white text-purple-900 shadow-xs'
-                : 'border-transparent text-slate-500 hover:text-slate-800'
+                ? 'border-purple-600 bg-white text-purple-900 shadow-xs ring-1 ring-purple-600/20'
+                : 'border-slate-200/80 bg-white/50 text-slate-600 hover:bg-white hover:text-slate-900'
             }`}
           >
-            <ShieldCheck className="w-4 h-4 text-purple-600" />
-            <span>화이트리스트 관리 ({whitelistUsers.length})</span>
+            <ShieldCheck className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-purple-600 shrink-0" />
+            <span className="truncate">화이트리스트 관리 ({whitelistUsers.length})</span>
           </button>
 
           {isSuperAdmin && (
@@ -628,14 +628,14 @@ export const WhitelistModal: React.FC<WhitelistModalProps> = ({
                 setActiveTab('backup');
                 setMsg(null);
               }}
-              className={`h-12 px-4 sm:px-5 rounded-t-2xl text-xs sm:text-sm font-black transition cursor-pointer flex items-center gap-2 border-b-2 whitespace-nowrap ${
+              className={`min-w-0 max-w-full min-h-9 sm:min-h-10 px-2.5 sm:px-3.5 py-1.5 rounded-xl text-xs font-black transition cursor-pointer flex items-center justify-center gap-1.5 border leading-tight ${
                 activeTab === 'backup'
-                  ? 'border-amber-600 bg-white text-amber-900 shadow-xs'
-                  : 'border-transparent text-slate-500 hover:text-slate-800'
+                  ? 'border-amber-600 bg-white text-amber-900 shadow-xs ring-1 ring-amber-600/20'
+                  : 'border-slate-200/80 bg-white/50 text-slate-600 hover:bg-white hover:text-slate-900'
               }`}
             >
-              <Database className="w-4 h-4 text-amber-600" />
-              <span>백업/복원</span>
+              <Database className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-amber-600 shrink-0" />
+              <span className="truncate">백업/복원</span>
             </button>
           )}
         </div>
@@ -677,7 +677,7 @@ export const WhitelistModal: React.FC<WhitelistModalProps> = ({
                 </div>
 
                 {/* Status Filter Buttons */}
-                <div className="flex items-center gap-1 bg-white p-1 rounded-xl border border-indigo-200/80 shrink-0 self-start sm:self-center">
+                <div className="flex flex-wrap items-center gap-1 bg-white p-1 rounded-xl border border-indigo-200/80 max-w-full self-start sm:self-center">
                   <button
                     type="button"
                     onClick={() => setRentalStatusFilter('ALL')}

@@ -616,9 +616,9 @@ export const AdminAnalyticsModal: React.FC<AdminAnalyticsModalProps> = ({
           {/* Top Row: Presets & Custom Range */}
           <div className="flex flex-wrap items-center justify-between gap-3">
             {/* Date Preset Buttons */}
-            <div className="flex items-center gap-1.5 bg-white p-1 rounded-xl border border-slate-200 shadow-2xs">
-              <span className="text-xs font-bold text-slate-500 px-2 flex items-center gap-1">
-                <Calendar className="w-3.5 h-3.5 text-blue-600" />
+            <div className="flex flex-wrap items-center gap-1 bg-white p-1 rounded-xl border border-slate-200 shadow-2xs max-w-full">
+              <span className="text-xs font-bold text-slate-500 px-2 flex items-center gap-1 shrink-0">
+                <Calendar className="w-3.5 h-3.5 text-blue-600 shrink-0" />
                 <span>조회 기간:</span>
               </span>
               {(
@@ -650,8 +650,8 @@ export const AdminAnalyticsModal: React.FC<AdminAnalyticsModalProps> = ({
             </div>
 
             {/* Metric Toggle: 건수 vs 대수 */}
-            <div className="flex items-center gap-1 bg-white p-1 rounded-xl border border-slate-200 shadow-2xs">
-              <span className="text-xs font-bold text-slate-500 px-2">집계 기준:</span>
+            <div className="flex flex-wrap items-center gap-1 bg-white p-1 rounded-xl border border-slate-200 shadow-2xs max-w-full">
+              <span className="text-xs font-bold text-slate-500 px-2 shrink-0">집계 기준:</span>
               <button
                 type="button"
                 onClick={() => setMetricView('count')}
@@ -841,71 +841,71 @@ export const AdminAnalyticsModal: React.FC<AdminAnalyticsModalProps> = ({
           </div>
         </div>
 
-        {/* View Tabs */}
-        <div className="px-5 sm:px-7 pt-2 bg-slate-50 border-b border-slate-200 flex items-center gap-2 shrink-0">
+        {/* View Tabs (No horizontal scroll: responsive flex-wrap layout) */}
+        <div className="px-4 sm:px-7 py-2 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center gap-1.5 shrink-0 overflow-x-hidden select-none">
           <button
             type="button"
             onClick={() => setActiveTab('weekday-period')}
-            className={`px-4 py-2.5 rounded-t-xl text-xs sm:text-sm font-bold transition flex items-center gap-1.5 border-t border-x cursor-pointer ${
+            className={`min-w-0 max-w-full px-3 py-2 rounded-xl text-xs font-bold transition flex items-center gap-1.5 border cursor-pointer leading-tight ${
               activeTab === 'weekday-period'
-                ? 'bg-white border-slate-200 text-blue-700 shadow-xs font-black'
-                : 'border-transparent text-slate-600 hover:text-slate-900'
+                ? 'bg-white border-blue-500 text-blue-700 shadow-xs font-black ring-1 ring-blue-500/20'
+                : 'border-slate-200/80 bg-white/50 text-slate-600 hover:bg-white hover:text-slate-900'
             }`}
           >
-            <Clock className="w-4 h-4 text-blue-600" />
-            <span>요일별 / 시간대(교시)별 빈도</span>
+            <Clock className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-blue-600 shrink-0" />
+            <span className="truncate">요일별 / 시간대(교시)별 빈도</span>
           </button>
 
           <button
             type="button"
             onClick={() => setActiveTab('trends')}
-            className={`px-4 py-2.5 rounded-t-xl text-xs sm:text-sm font-bold transition flex items-center gap-1.5 border-t border-x cursor-pointer ${
+            className={`min-w-0 max-w-full px-3 py-2 rounded-xl text-xs font-bold transition flex items-center gap-1.5 border cursor-pointer leading-tight ${
               activeTab === 'trends'
-                ? 'bg-white border-slate-200 text-blue-700 shadow-xs font-black'
-                : 'border-transparent text-slate-600 hover:text-slate-900'
+                ? 'bg-white border-blue-500 text-blue-700 shadow-xs font-black ring-1 ring-blue-500/20'
+                : 'border-slate-200/80 bg-white/50 text-slate-600 hover:bg-white hover:text-slate-900'
             }`}
           >
-            <TrendingUp className="w-4 h-4 text-indigo-600" />
-            <span>누적 · 주간 · 월간 추이</span>
+            <TrendingUp className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-indigo-600 shrink-0" />
+            <span className="truncate">누적 · 주간 · 월간 추이</span>
           </button>
 
           <button
             type="button"
             onClick={() => setActiveTab('teacher-grade')}
-            className={`px-4 py-2.5 rounded-t-xl text-xs sm:text-sm font-bold transition flex items-center gap-1.5 border-t border-x cursor-pointer ${
+            className={`min-w-0 max-w-full px-3 py-2 rounded-xl text-xs font-bold transition flex items-center gap-1.5 border cursor-pointer leading-tight ${
               activeTab === 'teacher-grade'
-                ? 'bg-white border-slate-200 text-blue-700 shadow-xs font-black'
-                : 'border-transparent text-slate-600 hover:text-slate-900'
+                ? 'bg-white border-blue-500 text-blue-700 shadow-xs font-black ring-1 ring-blue-500/20'
+                : 'border-slate-200/80 bg-white/50 text-slate-600 hover:bg-white hover:text-slate-900'
             }`}
           >
-            <Users className="w-4 h-4 text-purple-600" />
-            <span>선생님별 / 학년반별 빈도</span>
+            <Users className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-purple-600 shrink-0" />
+            <span className="truncate">선생님별 / 학년반별 빈도</span>
           </button>
 
           <button
             type="button"
             onClick={() => setActiveTab('approvers')}
-            className={`px-4 py-2.5 rounded-t-xl text-xs sm:text-sm font-bold transition flex items-center gap-1.5 border-t border-x cursor-pointer ${
+            className={`min-w-0 max-w-full px-3 py-2 rounded-xl text-xs font-bold transition flex items-center gap-1.5 border cursor-pointer leading-tight ${
               activeTab === 'approvers'
-                ? 'bg-white border-slate-200 text-blue-700 shadow-xs font-black'
-                : 'border-transparent text-slate-600 hover:text-slate-900'
+                ? 'bg-white border-blue-500 text-blue-700 shadow-xs font-black ring-1 ring-blue-500/20'
+                : 'border-slate-200/80 bg-white/50 text-slate-600 hover:bg-white hover:text-slate-900'
             }`}
           >
-            <ShieldCheck className="w-4 h-4 text-emerald-600" />
-            <span>승인자별 통계 (대여·반납)</span>
+            <ShieldCheck className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-emerald-600 shrink-0" />
+            <span className="truncate">승인자별 통계 (대여·반납)</span>
           </button>
 
           <button
             type="button"
             onClick={() => setActiveTab('raw-data')}
-            className={`px-4 py-2.5 rounded-t-xl text-xs sm:text-sm font-bold transition flex items-center gap-1.5 border-t border-x cursor-pointer ${
+            className={`min-w-0 max-w-full px-3 py-2 rounded-xl text-xs font-bold transition flex items-center gap-1.5 border cursor-pointer leading-tight ${
               activeTab === 'raw-data'
-                ? 'bg-white border-slate-200 text-blue-700 shadow-xs font-black'
-                : 'border-transparent text-slate-600 hover:text-slate-900'
+                ? 'bg-white border-blue-500 text-blue-700 shadow-xs font-black ring-1 ring-blue-500/20'
+                : 'border-slate-200/80 bg-white/50 text-slate-600 hover:bg-white hover:text-slate-900'
             }`}
           >
-            <FileSpreadsheet className="w-4 h-4 text-emerald-600" />
-            <span>기간별 대여 내역 리스트 ({filteredRentals.length}건)</span>
+            <FileSpreadsheet className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-emerald-600 shrink-0" />
+            <span className="truncate">기간별 대여 내역 리스트 ({filteredRentals.length}건)</span>
           </button>
         </div>
 

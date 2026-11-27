@@ -218,20 +218,20 @@ export const RentalList: React.FC<RentalListProps> = ({
           </h2>
         </div>
 
-        {/* Tab Switcher */}
-        <div className="flex items-center gap-1 p-0.5 bg-slate-100/90 rounded-lg border border-slate-200 select-none shrink-0">
+        {/* Tab Switcher (Responsive: never causes horizontal scroll) */}
+        <div className="flex flex-wrap items-center gap-1 p-0.5 bg-slate-100/90 rounded-lg border border-slate-200 select-none w-full md:w-auto max-w-full overflow-x-hidden">
           <button
             type="button"
             onClick={() => handleSelectTab('active')}
-            className={`h-7.5 sm:h-8 px-3 rounded-md text-xs font-bold transition active:scale-95 cursor-pointer flex items-center gap-1.5 whitespace-nowrap ${
+            className={`min-w-0 flex-1 md:flex-initial h-7.5 sm:h-8 px-2.5 sm:px-3 rounded-md text-xs font-bold transition active:scale-95 cursor-pointer flex items-center justify-center gap-1.5 ${
               activeTab === 'active'
                 ? 'bg-blue-600 text-white shadow-2xs'
                 : 'text-slate-600 hover:text-slate-900'
             }`}
           >
-            <span>대여 중</span>
+            <span className="truncate">대여 중</span>
             <span
-              className={`px-1.5 py-0.2 rounded-full text-[10px] font-bold ${
+              className={`px-1.5 py-0.2 rounded-full text-[10px] font-bold shrink-0 ${
                 activeTab === 'active' ? 'bg-white/20 text-white' : 'bg-slate-200 text-slate-700'
               }`}
             >
@@ -242,15 +242,15 @@ export const RentalList: React.FC<RentalListProps> = ({
           <button
             type="button"
             onClick={() => handleSelectTab('returned')}
-            className={`h-7.5 sm:h-8 px-3 rounded-md text-xs font-bold transition active:scale-95 cursor-pointer flex items-center gap-1.5 whitespace-nowrap ${
+            className={`min-w-0 flex-1 md:flex-initial h-7.5 sm:h-8 px-2.5 sm:px-3 rounded-md text-xs font-bold transition active:scale-95 cursor-pointer flex items-center justify-center gap-1.5 ${
               activeTab === 'returned'
                 ? 'bg-slate-800 text-white shadow-2xs'
                 : 'text-slate-600 hover:text-slate-900'
             }`}
           >
-            <span>반납 완료</span>
+            <span className="truncate">반납 완료</span>
             <span
-              className={`px-1.5 py-0.2 rounded-full text-[10px] font-bold ${
+              className={`px-1.5 py-0.2 rounded-full text-[10px] font-bold shrink-0 ${
                 activeTab === 'returned' ? 'bg-white/20 text-white' : 'bg-slate-200 text-slate-700'
               }`}
             >
@@ -261,13 +261,13 @@ export const RentalList: React.FC<RentalListProps> = ({
           <button
             type="button"
             onClick={() => handleSelectTab('all')}
-            className={`h-7.5 sm:h-8 px-3 rounded-md text-xs font-bold transition active:scale-95 cursor-pointer whitespace-nowrap ${
+            className={`min-w-0 flex-1 md:flex-initial h-7.5 sm:h-8 px-2.5 sm:px-3 rounded-md text-xs font-bold transition active:scale-95 cursor-pointer flex items-center justify-center ${
               activeTab === 'all'
                 ? 'bg-slate-800 text-white shadow-2xs'
                 : 'text-slate-600 hover:text-slate-900'
             }`}
           >
-            전체 ({searchQuery.trim() ? matchedTotalCount : totalRentalsCount})
+            <span className="truncate">전체 ({searchQuery.trim() ? matchedTotalCount : totalRentalsCount})</span>
           </button>
         </div>
       </div>
@@ -313,8 +313,8 @@ export const RentalList: React.FC<RentalListProps> = ({
           )}
 
           {/* Storage filter buttons */}
-          <div className="flex items-center gap-1 bg-white p-0.5 rounded-lg border border-slate-200 shadow-2xs">
-            <span className="text-slate-400 font-bold px-2 text-[11px] flex items-center gap-1">
+          <div className="flex flex-wrap items-center gap-1 bg-white p-0.5 rounded-lg border border-slate-200 shadow-2xs max-w-full">
+            <span className="text-slate-400 font-bold px-2 text-[11px] flex items-center gap-1 shrink-0">
               <Filter className="w-3 h-3 text-slate-400" />
               보관함
             </span>
