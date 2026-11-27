@@ -48,15 +48,15 @@ const HeaderLiveClock = React.memo(() => {
 
   return (
     <div
-      className="flex items-center gap-2 px-3 py-1.5 sm:py-2 rounded-2xl shrink-0 bg-gradient-to-r from-blue-600 via-indigo-600 to-violet-600 shadow-md shadow-indigo-600/20 text-white border border-white/20 select-none transition-all duration-300"
+      className="flex items-center gap-1.5 px-2.5 py-1 sm:py-1.5 rounded-xl shrink-0 bg-gradient-to-r from-blue-600 via-indigo-600 to-violet-600 shadow-sm shadow-indigo-600/20 text-white border border-white/20 select-none transition-all duration-300"
     >
-      <div className="w-5 h-5 rounded-lg bg-white/20 flex items-center justify-center backdrop-blur-xs shrink-0">
-        <Clock className="w-3.5 h-3.5 text-white" />
+      <div className="w-4.5 h-4.5 rounded-md bg-white/20 flex items-center justify-center backdrop-blur-xs shrink-0">
+        <Clock className="w-3 h-3 text-white" />
       </div>
       <span className="text-xs font-black tracking-tight text-white/95 whitespace-nowrap font-mono">
         {currentTime || '시각 동기화 중...'}
       </span>
-      <span className="hidden sm:inline-block px-1.5 py-0.5 rounded-full bg-white/20 text-white text-[10px] font-bold whitespace-nowrap">
+      <span className="hidden sm:inline-block px-1.5 py-0.2 rounded-full bg-white/20 text-white text-[10px] font-bold whitespace-nowrap">
         LIVE
       </span>
     </div>
@@ -107,10 +107,10 @@ export const Header: React.FC<HeaderProps> = React.memo(({
   };
 
   return (
-    <header className="sticky top-0 z-40 w-full bg-white border-b border-slate-200 shadow-xs overflow-x-clip">
-      <div className="max-w-[1440px] w-full mx-auto px-4 sm:px-6 lg:px-8 py-2.5 flex flex-wrap items-center justify-between gap-2 lg:gap-3">
+    <header className="sticky top-0 z-40 w-full bg-white border-b border-slate-200 shadow-xs overflow-x-clip shrink-0">
+      <div className="max-w-[1440px] w-full mx-auto px-4 sm:px-6 lg:px-8 py-1.5 sm:py-2 flex flex-wrap items-center justify-between gap-2 lg:gap-3">
         {/* Brand & School Logo */}
-        <div className="flex items-center gap-2.5 min-w-0 shrink-0">
+        <div className="flex items-center gap-2 min-w-0 shrink-0">
           <div
             onClick={onTriggerScreensaver}
             className="relative group cursor-pointer shrink-0"
@@ -118,17 +118,17 @@ export const Header: React.FC<HeaderProps> = React.memo(({
             role="button"
             tabIndex={0}
           >
-            <TabZoneLogo className="w-10 h-10 sm:w-11 sm:h-11 transition-transform group-hover:scale-105" />
+            <TabZoneLogo className="w-8 h-8 sm:w-9 sm:h-9 transition-transform group-hover:scale-105" />
           </div>
 
           <div className="min-w-0">
             <div className="flex items-center gap-1.5">
-              <h1 className="text-lg sm:text-xl font-black tracking-tight text-slate-900 flex items-center gap-1.5 whitespace-nowrap">
+              <h1 className="text-base sm:text-lg font-black tracking-tight text-slate-900 flex items-center gap-1.5 whitespace-nowrap leading-tight">
                 <span>탭존</span>
-                <span className="text-blue-600 text-base sm:text-lg font-bold">TabZone</span>
+                <span className="text-blue-600 text-sm sm:text-base font-bold">TabZone</span>
               </h1>
             </div>
-            <p className="text-xs text-slate-500 font-medium hidden 2xl:block whitespace-nowrap">
+            <p className="text-[11px] text-slate-500 font-medium hidden 2xl:block whitespace-nowrap leading-tight">
               교내 스마트 태블릿 통합 대여·반납 관리 시스템
             </p>
           </div>
@@ -138,7 +138,7 @@ export const Header: React.FC<HeaderProps> = React.memo(({
         <HeaderLiveClock />
 
         {/* Action Controls & User Account */}
-        <div className="flex flex-wrap items-center justify-end gap-1.5 sm:gap-2 min-w-0 max-w-full ml-auto">
+        <div className="flex flex-wrap items-center justify-end gap-1.5 min-w-0 max-w-full ml-auto">
           {/* Hide PWA install button in fullscreen / kiosk mode */}
           {!isFullscreen && <PWAInstallButton />}
 
@@ -148,12 +148,12 @@ export const Header: React.FC<HeaderProps> = React.memo(({
               type="button"
               onClick={onRefresh}
               disabled={isRefreshing}
-              className="flex items-center gap-1.5 h-10 sm:h-11 px-2.5 sm:px-3 rounded-2xl bg-blue-50 hover:bg-blue-100 active:scale-95 text-blue-700 text-xs font-bold border border-blue-200 transition cursor-pointer shadow-xs shrink-0 whitespace-nowrap disabled:opacity-60"
+              className="flex items-center gap-1.5 h-8.5 sm:h-9 px-2.5 sm:px-3 rounded-xl bg-blue-50 hover:bg-blue-100 active:scale-95 text-blue-700 text-xs font-bold border border-blue-200 transition cursor-pointer shadow-xs shrink-0 whitespace-nowrap disabled:opacity-60"
               title="최신 대여·반납 현황 새로고침"
               aria-label="새로고침"
             >
               <RefreshCw
-                className={`w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0 ${isRefreshing ? 'animate-spin' : ''}`}
+                className={`w-3.5 h-3.5 shrink-0 ${isRefreshing ? 'animate-spin' : ''}`}
               />
               <span className="whitespace-nowrap">새로고침</span>
             </button>
@@ -163,24 +163,24 @@ export const Header: React.FC<HeaderProps> = React.memo(({
           <button
             type="button"
             onClick={toggleFullscreen}
-            className="w-10 h-10 sm:w-11 sm:h-11 rounded-2xl bg-slate-100 hover:bg-slate-200 active:scale-95 text-slate-700 flex items-center justify-center transition cursor-pointer border border-slate-200/80 shadow-xs shrink-0"
+            className="w-8.5 h-8.5 sm:w-9 sm:h-9 rounded-xl bg-slate-100 hover:bg-slate-200 active:scale-95 text-slate-700 flex items-center justify-center transition cursor-pointer border border-slate-200/80 shadow-xs shrink-0"
             title={isFullscreen ? '창 모드로 복귀' : '태블릿 전체화면 키오스크 모드'}
             aria-label="전체화면 모드"
           >
-            {isFullscreen ? <Minimize2 className="w-4 h-4 sm:w-5 sm:h-5" /> : <Maximize2 className="w-4 h-4 sm:w-5 sm:h-5" />}
+            {isFullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
           </button>
 
           {currentUser ? (
-            <div className="flex flex-wrap items-center justify-end gap-1.5 sm:gap-2 min-w-0">
+            <div className="flex flex-wrap items-center justify-end gap-1.5 min-w-0">
               {/* Master Management Menu Button (Admins & Superadmin) */}
               {(currentUser.role === 'admin' || currentUser.role === 'superadmin') && (
                 <button
                   type="button"
                   onClick={onOpenWhitelist}
-                  className="flex items-center gap-1.5 h-10 sm:h-11 px-2.5 sm:px-3 rounded-2xl bg-purple-50 hover:bg-purple-100 active:scale-95 text-purple-700 text-xs font-bold border border-purple-200 transition cursor-pointer shadow-xs shrink-0 whitespace-nowrap"
+                  className="flex items-center gap-1.5 h-8.5 sm:h-9 px-2.5 sm:px-3 rounded-xl bg-purple-50 hover:bg-purple-100 active:scale-95 text-purple-700 text-xs font-bold border border-purple-200 transition cursor-pointer shadow-xs shrink-0 whitespace-nowrap"
                   title="대여·반납 내역 수정 / 대여 승인자 / 담당 교사 / 화이트리스트 관리"
                 >
-                  <KeyRound className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
+                  <KeyRound className="w-3.5 h-3.5 shrink-0" />
                   <span className="whitespace-nowrap">마스터관리</span>
                 </button>
               )}
@@ -190,17 +190,17 @@ export const Header: React.FC<HeaderProps> = React.memo(({
                 <button
                   type="button"
                   onClick={onOpenAuditLogs}
-                  className="flex items-center gap-1.5 h-10 sm:h-11 px-2.5 sm:px-3 rounded-2xl bg-slate-100 hover:bg-slate-200 active:scale-95 text-slate-700 text-xs font-bold border border-slate-300 transition cursor-pointer shadow-xs shrink-0 whitespace-nowrap"
+                  className="flex items-center gap-1.5 h-8.5 sm:h-9 px-2.5 sm:px-3 rounded-xl bg-slate-100 hover:bg-slate-200 active:scale-95 text-slate-700 text-xs font-bold border border-slate-300 transition cursor-pointer shadow-xs shrink-0 whitespace-nowrap"
                   title="감사 로그 및 변경 이력"
                 >
-                  <FileText className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
+                  <FileText className="w-3.5 h-3.5 shrink-0" />
                   <span className="whitespace-nowrap">감사로그</span>
                 </button>
               )}
 
               {/* User badge */}
-              <div className="flex items-center gap-1.5 sm:gap-2 pl-1.5 sm:pl-2 border-l border-slate-200 shrink-0">
-                <div className="text-right hidden xl:block">
+              <div className="flex items-center gap-1.5 pl-1.5 border-l border-slate-200 shrink-0">
+                <div className="text-right hidden xl:block leading-tight">
                   <div className="text-xs font-bold text-slate-800 flex items-center justify-end gap-1 whitespace-nowrap">
                     {currentUser.role === 'superadmin' ? (
                       <span className="inline-flex items-center gap-1 text-purple-700 whitespace-nowrap">
@@ -214,7 +214,7 @@ export const Header: React.FC<HeaderProps> = React.memo(({
                       </span>
                     )}
                   </div>
-                  <div className="text-[11px] text-slate-500 font-mono truncate max-w-[130px] whitespace-nowrap">
+                  <div className="text-[10px] text-slate-500 font-mono truncate max-w-[130px] whitespace-nowrap">
                     {currentUser.email}
                   </div>
                 </div>
@@ -222,11 +222,11 @@ export const Header: React.FC<HeaderProps> = React.memo(({
                 <button
                   type="button"
                   onClick={onLogout}
-                  className="w-10 h-10 sm:w-11 sm:h-11 rounded-2xl bg-rose-50 hover:bg-rose-100 active:scale-95 text-rose-600 flex items-center justify-center transition cursor-pointer border border-rose-200 shadow-xs shrink-0"
+                  className="w-8.5 h-8.5 sm:w-9 sm:h-9 rounded-xl bg-rose-50 hover:bg-rose-100 active:scale-95 text-rose-600 flex items-center justify-center transition cursor-pointer border border-rose-200 shadow-xs shrink-0"
                   title="로그아웃 (세션 및 쿠키 파기)"
                   aria-label="로그아웃"
                 >
-                  <LogOut className="w-4 h-4 sm:w-5 sm:h-5" />
+                  <LogOut className="w-4 h-4" />
                 </button>
               </div>
             </div>

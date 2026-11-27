@@ -1,6 +1,7 @@
 import {
   AlertTriangle,
   ArrowDownCircle,
+  BarChart3,
   Building,
   Calendar,
   CheckCircle,
@@ -24,6 +25,7 @@ import { AnimatePresence, motion } from 'motion/react';
 import React, { useEffect, useRef, useState } from 'react';
 import { Approver, CartType, Rental } from '../types';
 import { ReturnConfirmModal } from './ReturnConfirmModal';
+import { ScrollToTopButton } from './ScrollToTopButton';
 import { WeeklyRentalChart } from './WeeklyRentalChart';
 
 interface RentalListProps {
@@ -68,9 +70,11 @@ export const RentalList: React.FC<RentalListProps> = ({
   const [filterCart, setFilterCart] = useState<'ALL' | '보관함 1' | '보관함 2'>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
   const [returnTargetRental, setReturnTargetRental] = useState<Rental | null>(null);
+  const [isWeeklyChartOpen, setIsWeeklyChartOpen] = useState(false);
   const [recentlyReturnedIds, setRecentlyReturnedIds] = useState<Set<string>>(new Set());
   const [expandedReturnIds, setExpandedReturnIds] = useState<Set<string>>(new Set());
   const returnHighlightTimersRef = useRef<Array<ReturnType<typeof setTimeout>>>([]);
+  const listScrollRef = useRef<HTMLDivElement | null>(null);
 
   // Clean up highlight timers on unmount
   useEffect(() => {
@@ -80,6 +84,18 @@ export const RentalList: React.FC<RentalListProps> = ({
     };
   }, []);
 
+  // Close weekly chart modal with Escape key
+  useEffect(() => {
+    if (!isWeeklyChartOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setIsWeeklyChartOpen(false);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isWeeklyChartOpen]);
+
   // Reset UI filters/tabs purely in memory when returning to idle screensaver (0 Firestore reads)
   useEffect(() => {
     if (idleResetSignal > 0) {
@@ -87,6 +103,7 @@ export const RentalList: React.FC<RentalListProps> = ({
       setFilterCart('ALL');
       setSearchQuery('');
       setExpandedReturnIds(new Set());
+      setIsWeeklyChartOpen(false);
     }
   }, [idleResetSignal]);
 
@@ -204,11 +221,11 @@ export const RentalList: React.FC<RentalListProps> = ({
   };
 
   return (
-    <div className="bg-white rounded-2xl shadow-xs border border-slate-200 overflow-hidden">
+    <div className="bg-white rounded-2xl shadow-xs border border-slate-200 overflow-hidden md:flex-1 md:min-h-0 flex flex-col">
       {/* List Header & Tabs (Compact Landscape Tablet Optimized) */}
-      <div className="p-2.5 sm:p-3 border-b border-slate-100 flex flex-col md:flex-row md:items-center justify-between gap-2">
-        <div>
-          <h2 className="text-base sm:text-lg font-black text-slate-900 flex items-center gap-2">
+      <div className="px-2.5 sm:px-3 py-2 border-b border-slate-100 flex flex-col md:flex-row md:items-center justify-between gap-2 shrink-0">
+        <div className="flex items-center gap-2 flex-wrap">
+          <h2 className="text-sm sm:text-base font-black text-slate-900 flex items-center gap-2">
             <span>태블릿 대여 및 반납 현황</span>
             {false && activeRentalsCount > 0 && (
               <span className="px-2 py-0.5 rounded-full bg-rose-100 text-rose-700 text-[10px] sm:text-[11px] font-black border border-rose-200 animate-pulse whitespace-nowrap">
@@ -216,6 +233,16 @@ export const RentalList: React.FC<RentalListProps> = ({
               </span>
             )}
           </h2>
+
+          <button
+            type="button"
+            onClick={() => setIsWeeklyChartOpen(true)}
+            className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg bg-blue-50 hover:bg-blue-100 active:scale-95 text-blue-700 text-[11px] font-bold border border-blue-200/90 transition cursor-pointer whitespace-nowrap shadow-2xs"
+            title="최근 일주일 태블릿 대여 건수 추이 차트 보기"
+          >
+            <BarChart3 className="w-3.5 h-3.5 shrink-0" />
+            <span>주간 추이</span>
+          </button>
         </div>
 
         {/* Tab Switcher (Responsive: never causes horizontal scroll) */}
@@ -223,7 +250,7 @@ export const RentalList: React.FC<RentalListProps> = ({
           <button
             type="button"
             onClick={() => handleSelectTab('active')}
-            className={`min-w-0 flex-1 md:flex-initial h-7.5 sm:h-8 px-2.5 sm:px-3 rounded-md text-xs font-bold transition active:scale-95 cursor-pointer flex items-center justify-center gap-1.5 ${
+            className={`min-w-0 flex-1 md:flex-initial h-7 sm:h-7.5 px-2.5 sm:px-3 rounded-md text-xs font-bold transition active:scale-95 cursor-pointer flex items-center justify-center gap-1.5 ${
               activeTab === 'active'
                 ? 'bg-blue-600 text-white shadow-2xs'
                 : 'text-slate-600 hover:text-slate-900'
@@ -242,7 +269,7 @@ export const RentalList: React.FC<RentalListProps> = ({
           <button
             type="button"
             onClick={() => handleSelectTab('returned')}
-            className={`min-w-0 flex-1 md:flex-initial h-7.5 sm:h-8 px-2.5 sm:px-3 rounded-md text-xs font-bold transition active:scale-95 cursor-pointer flex items-center justify-center gap-1.5 ${
+            className={`min-w-0 flex-1 md:flex-initial h-7 sm:h-7.5 px-2.5 sm:px-3 rounded-md text-xs font-bold transition active:scale-95 cursor-pointer flex items-center justify-center gap-1.5 ${
               activeTab === 'returned'
                 ? 'bg-slate-800 text-white shadow-2xs'
                 : 'text-slate-600 hover:text-slate-900'
@@ -261,7 +288,7 @@ export const RentalList: React.FC<RentalListProps> = ({
           <button
             type="button"
             onClick={() => handleSelectTab('all')}
-            className={`min-w-0 flex-1 md:flex-initial h-7.5 sm:h-8 px-2.5 sm:px-3 rounded-md text-xs font-bold transition active:scale-95 cursor-pointer flex items-center justify-center ${
+            className={`min-w-0 flex-1 md:flex-initial h-7 sm:h-7.5 px-2.5 sm:px-3 rounded-md text-xs font-bold transition active:scale-95 cursor-pointer flex items-center justify-center ${
               activeTab === 'all'
                 ? 'bg-slate-800 text-white shadow-2xs'
                 : 'text-slate-600 hover:text-slate-900'
@@ -273,16 +300,16 @@ export const RentalList: React.FC<RentalListProps> = ({
       </div>
 
       {/* Enhanced Filter and Quick Search Bar */}
-      <div className="p-2.5 sm:p-3 bg-slate-50/90 border-b border-slate-200 flex flex-col md:flex-row md:items-center justify-between gap-2.5 text-xs">
+      <div className="px-2.5 sm:px-3 py-1.5 sm:py-2 bg-slate-50/90 border-b border-slate-200 flex flex-col md:flex-row md:items-center justify-between gap-2 text-xs shrink-0">
         {/* Prominent Search Input Box */}
         <div className="relative flex-1 max-w-lg">
-          <Search className="w-4 h-4 text-blue-600 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <Search className="w-3.5 h-3.5 text-blue-600 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
           <input
             type="text"
             placeholder="교사 성명(예: 김교사) 또는 학급(예: 1학년 2반)으로 빠른 검색..."
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            className="w-full h-9 pl-9 pr-8 rounded-xl border border-slate-300 bg-white text-xs sm:text-sm font-semibold text-slate-900 placeholder:text-slate-400 placeholder:font-normal focus:outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100 shadow-2xs transition-all"
+            className="w-full h-8 pl-8.5 pr-8 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-900 placeholder:text-slate-400 placeholder:font-normal focus:outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100 shadow-2xs transition-all"
           />
           {searchQuery && (
             <button
@@ -338,7 +365,7 @@ export const RentalList: React.FC<RentalListProps> = ({
 
       {/* Smart Helper Banner: Prompt to switch to past returned history if 0 active rentals but returned rentals exist */}
       {searchQuery.trim() && activeTab === 'active' && matchedActiveCount === 0 && matchedReturnedCount > 0 && (
-        <div className="px-4 py-2.5 bg-gradient-to-r from-blue-50 via-indigo-50/50 to-white border-b border-blue-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs animate-in fade-in">
+        <div className="px-3.5 py-2 bg-gradient-to-r from-blue-50 via-indigo-50/50 to-white border-b border-blue-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs animate-in fade-in shrink-0">
           <div className="flex items-center gap-2 text-blue-900 font-bold">
             <div className="w-5 h-5 rounded-md bg-blue-600 text-white flex items-center justify-center shrink-0">
               <Search className="w-3 h-3" />
@@ -350,33 +377,36 @@ export const RentalList: React.FC<RentalListProps> = ({
           <button
             type="button"
             onClick={() => handleSelectTab('returned')}
-            className="px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 active:scale-95 text-white font-bold text-xs shadow-xs transition cursor-pointer whitespace-nowrap self-end sm:self-auto"
+            className="px-3 py-1 rounded-lg bg-blue-600 hover:bg-blue-700 active:scale-95 text-white font-bold text-xs shadow-xs transition cursor-pointer whitespace-nowrap self-end sm:self-auto"
           >
             과거 반납 이력 보기 ({matchedReturnedCount}건) →
           </button>
         </div>
       )}
 
-      {/* Rentals List Content - Structured single-row presentation */}
-      <div className="divide-y divide-slate-100">
-        {isLoadingReturned && activeTab !== 'active' && filteredRentals.length === 0 ? (
-          <div className="py-12 px-4 text-center text-slate-500 space-y-2">
-            <Loader2 className="w-6 h-6 animate-spin text-blue-600 mx-auto" />
-            <p className="text-xs sm:text-sm font-bold text-slate-600">
-              최근 반납 이력 30건을 불러오는 중입니다...
-            </p>
-          </div>
-        ) : filteredRentals.length === 0 ? (
-          <div className="py-12 px-4 text-center text-slate-400 space-y-3">
-            <div className="w-12 h-12 rounded-2xl bg-slate-100 flex items-center justify-center mx-auto text-slate-400 shadow-2xs">
-              <Search className="w-6 h-6 stroke-1.5 text-slate-400" />
-            </div>
-            <div>
-              <p className="text-sm font-bold text-slate-700">
-                {searchQuery.trim()
-                  ? `'${searchQuery}'에 대한 검색 결과가 없습니다.`
-                  : '표시할 대여 기록이 없습니다.'}
-              </p>
+      {/* Internal Scrollable Area for Rental Records (keeps desktop/tablet single-viewport) */}
+      <div className="relative md:flex-1 md:min-h-0 flex flex-col">
+        <div ref={listScrollRef} className="md:flex-1 md:min-h-0 md:overflow-y-auto">
+          {/* Rentals List Content - Structured single-row presentation */}
+          <div className="divide-y divide-slate-100">
+            {isLoadingReturned && activeTab !== 'active' && filteredRentals.length === 0 ? (
+              <div className="py-8 px-4 text-center text-slate-500 space-y-2">
+                <Loader2 className="w-6 h-6 animate-spin text-blue-600 mx-auto" />
+                <p className="text-xs sm:text-sm font-bold text-slate-600">
+                  최근 반납 이력 30건을 불러오는 중입니다...
+                </p>
+              </div>
+            ) : filteredRentals.length === 0 ? (
+              <div className="py-6 sm:py-8 px-4 text-center text-slate-400 space-y-2">
+                <div className="w-10 h-10 rounded-xl bg-slate-100 flex items-center justify-center mx-auto text-slate-400 shadow-2xs">
+                  <Search className="w-5 h-5 stroke-1.5 text-slate-400" />
+                </div>
+                <div>
+                  <p className="text-sm font-bold text-slate-700">
+                    {searchQuery.trim()
+                      ? `'${searchQuery}'에 대한 검색 결과가 없습니다.`
+                      : '표시할 대여 기록이 없습니다.'}
+                  </p>
               <p className="text-xs text-slate-400 mt-1 max-w-md mx-auto">
                 {searchQuery.trim()
                   ? '교사 이름이나 학급 명칭(예: 1학년 2반)의 맞춤법을 확인하시거나 필터 조건을 변경해 보세요.'
@@ -663,53 +693,96 @@ export const RentalList: React.FC<RentalListProps> = ({
         )}
       </div>
 
-      {/* [더 보기] Button: reveals local items or fetches next 30 returned records from Firestore */}
-      {(visibleCount < filteredRentals.length ||
-        ((activeTab === 'returned' || activeTab === 'all') && hasMoreReturned && Boolean(onLoadMoreReturned))) && (
-        <div className="p-3 text-center border-t border-slate-100 bg-slate-50/50">
-          <button
-            type="button"
-            disabled={isLoadingMoreReturned}
-            onClick={async () => {
-              if (visibleCount < filteredRentals.length) {
-                setVisibleCount((prev) => prev + 30);
-                return;
-              }
-              if (onLoadMoreReturned) {
-                await onLoadMoreReturned();
-                setVisibleCount((prev) => prev + 30);
-              }
-            }}
-            className="px-5 py-2 rounded-xl bg-white border border-slate-300 text-slate-700 font-bold text-xs hover:bg-slate-100 active:scale-95 transition shadow-2xs flex items-center gap-1.5 mx-auto cursor-pointer disabled:opacity-60"
+          {/* [더 보기] Button: reveals local items or fetches next 30 returned records from Firestore */}
+          {(visibleCount < filteredRentals.length ||
+            ((activeTab === 'returned' || activeTab === 'all') && hasMoreReturned && Boolean(onLoadMoreReturned))) && (
+            <div className="p-2.5 text-center border-t border-slate-100 bg-slate-50/50">
+              <button
+                type="button"
+                disabled={isLoadingMoreReturned}
+                onClick={async () => {
+                  if (visibleCount < filteredRentals.length) {
+                    setVisibleCount((prev) => prev + 30);
+                    return;
+                  }
+                  if (onLoadMoreReturned) {
+                    await onLoadMoreReturned();
+                    setVisibleCount((prev) => prev + 30);
+                  }
+                }}
+                className="px-5 py-1.5 rounded-xl bg-white border border-slate-300 text-slate-700 font-bold text-xs hover:bg-slate-100 active:scale-95 transition shadow-2xs flex items-center gap-1.5 mx-auto cursor-pointer disabled:opacity-60"
+              >
+                {isLoadingMoreReturned ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-600" />
+                    <span>과거 이력 30건 추가 로딩 중...</span>
+                  </>
+                ) : visibleCount < filteredRentals.length ? (
+                  <>
+                    <span>
+                      [더 보기] 대여 내역 추가 보기 ({Math.min(visibleCount, filteredRentals.length)} / {filteredRentals.length})
+                    </span>
+                    <ChevronDown className="w-3.5 h-3.5" />
+                  </>
+                ) : (
+                  <>
+                    <span>
+                      [더 보기] 과거 반납 이력 30건 더 불러오기 (현재 {loadedReturnedCount}건 / 전체 {returnedRentalsCount}건)
+                    </span>
+                    <ChevronDown className="w-3.5 h-3.5" />
+                  </>
+                )}
+              </button>
+            </div>
+          )}
+        </div>
+
+        {/* Floating scroll-to-top button for internal list scrolling */}
+        <ScrollToTopButton
+          containerRef={listScrollRef}
+          watchKey={`${activeTab}-${filterCart}-${filteredRentals.length}-${visibleCount}`}
+          hidden={Boolean(returnTargetRental) || isWeeklyChartOpen}
+        />
+      </div>
+
+      {/* Weekly Rental Trend Bar Chart Modal (separated from main screen vertical flow) */}
+      {isWeeklyChartOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4 animate-in fade-in duration-150"
+          onClick={() => setIsWeeklyChartOpen(false)}
+          role="dialog"
+          aria-modal="true"
+          aria-label="최근 일주일 태블릿 대여 건수 추이"
+        >
+          <div
+            className="w-full max-w-2xl bg-white rounded-2xl border border-slate-200 shadow-2xl overflow-hidden animate-in zoom-in-95 duration-150"
+            onClick={(e) => e.stopPropagation()}
           >
-            {isLoadingMoreReturned ? (
-              <>
-                <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-600" />
-                <span>과거 이력 30건 추가 로딩 중...</span>
-              </>
-            ) : visibleCount < filteredRentals.length ? (
-              <>
-                <span>
-                  [더 보기] 대여 내역 추가 보기 ({Math.min(visibleCount, filteredRentals.length)} / {filteredRentals.length})
-                </span>
-                <ChevronDown className="w-3.5 h-3.5" />
-              </>
-            ) : (
-              <>
-                <span>
-                  [더 보기] 과거 반납 이력 30건 더 불러오기 (현재 {loadedReturnedCount}건 / 전체 {returnedRentalsCount}건)
-                </span>
-                <ChevronDown className="w-3.5 h-3.5" />
-              </>
-            )}
-          </button>
+            <div className="px-4 py-3 border-b border-slate-200 bg-slate-50/80 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <div className="w-7 h-7 rounded-lg bg-blue-100 text-blue-700 flex items-center justify-center shrink-0">
+                  <BarChart3 className="w-4 h-4" />
+                </div>
+                <h3 className="text-sm font-black text-slate-900">
+                  최근 일주일 태블릿 대여 건수 추이
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsWeeklyChartOpen(false)}
+                className="w-8 h-8 rounded-lg bg-white hover:bg-slate-100 border border-slate-200 text-slate-500 hover:text-slate-800 flex items-center justify-center transition cursor-pointer"
+                title="닫기"
+                aria-label="닫기"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-4">
+              <WeeklyRentalChart rentals={rentals} />
+            </div>
+          </div>
         </div>
       )}
-
-      {/* Weekly Rental Trend Bar Chart */}
-      <div className="p-3.5 sm:p-4 border-t border-slate-200 bg-slate-50/30">
-        <WeeklyRentalChart rentals={rentals} />
-      </div>
 
       {/* Return Confirmation Modal */}
       <ReturnConfirmModal
