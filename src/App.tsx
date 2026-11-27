@@ -69,6 +69,7 @@ import {
   calculateCartCapacities,
   createRental,
   deleteRentalRecord,
+  extendRental,
   fetchActiveRentals,
   fetchInitialReturnedRentals,
   fetchMoreReturnedRentals,
@@ -86,6 +87,7 @@ import {
   setCachedRentalsFromRestore,
   updateRentalRecord,
 } from './services/rentalService';
+import { formatTimeHHMM } from './lib/periodSchedule';
 import {
   addTeacher,
   compareTeachers,
@@ -221,6 +223,8 @@ function AppContent() {
   const [isLoginModalOpen, setIsLoginModalOpen] = useState(false);
   const [isSubmittingRental, setIsSubmittingRental] = useState(false);
   const [returningId, setReturningId] = useState<string | null>(null);
+  const [extendingId, setExtendingId] = useState<string | null>(null);
+  const extendingLockRef = useRef<string | null>(null);
   const [actionNotice, setActionNotice] = useState<string | null>(null);
   const [idleResetSignal, setIdleResetSignal] = useState(0);
 
@@ -949,6 +953,8 @@ function AppContent() {
     cartUsed: CartType;
     quantity: number;
     approver: string;
+    expectedReturnAt?: string | null;
+    studentSignature?: string | null;
   }) => {
     setIsSubmittingRental(true);
     try {
@@ -964,14 +970,49 @@ function AppContent() {
         returnedCount: prev.returnedCount,
         totalCount: prev.totalCount + 1,
       }));
+      const expectedSuffix = newRental.expectedReturnAt
+        ? ` (반납예정 ${formatTimeHHMM(newRental.expectedReturnAt)})`
+        : '';
       showToast(
-        `✅ ${data.teacherName} (${data.gradeClass}) ${data.cartUsed} ${data.quantity}대 대여가 완료되었습니다!`
+        `✅ ${data.teacherName} (${data.gradeClass}) ${data.cartUsed} ${data.quantity}대 대여가 완료되었습니다!${expectedSuffix}`
       );
     } catch (err: any) {
       console.error('Failed to create rental', err);
       throw err;
     } finally {
       setIsSubmittingRental(false);
+    }
+  };
+
+  // One-click Consecutive Class Extension (1 write, 0 reads, concurrency-locked)
+  const handleExtendRental = async (
+    rental: Rental,
+    extensionData: { period: string; expectedReturnAt: string }
+  ) => {
+    if (extendingLockRef.current === rental.id) return;
+    extendingLockRef.current = rental.id;
+    setExtendingId(rental.id);
+    try {
+      const operator = currentUser
+        ? { uid: currentUser.uid, email: currentUser.email }
+        : { uid: 'kiosk-extend', email: 'extend@tab.srider.kr' };
+
+      const extendedRecord = await extendRental(operator, rental, extensionData);
+      setRentals((prev) =>
+        prev.map((r) => (r.id === rental.id ? extendedRecord : r))
+      );
+      showToast(
+        `⏩ ${rental.teacherName} (${rental.gradeClass}) ${extendedRecord.period} (반납예정 ${formatTimeHHMM(
+          extendedRecord.expectedReturnAt
+        )})으로 연장되었습니다.`
+      );
+    } catch (err: any) {
+      console.error('Extend rental error:', err);
+      showToast('❌ 대여 연장 처리 중 오류가 발생했습니다.');
+      throw err;
+    } finally {
+      extendingLockRef.current = null;
+      setExtendingId(null);
     }
   };
 
@@ -1239,6 +1280,8 @@ function AppContent() {
           idleResetSignal={idleResetSignal}
           onReturn={handleReturnRental}
           returningId={returningId}
+          onExtend={handleExtendRental}
+          extendingId={extendingId}
         />
       </main>
 

@@ -23,6 +23,9 @@ export interface Rental {
   quantity: number; // 대여 수량 (1~30)
   approver: string; // 대여 승인자 (필수 선택)
   status: RentalStatus; // '대여 중' / '반납 완료'
+  expectedReturnAt?: string | null; // 예정 반납 일시 (ISO String, 교시 기반 자동 추천/직접 수정)
+  extendedCount?: number; // 연강 연장 횟수
+  studentSignature?: string | null; // 학생 수령 대표자 선택 서명 (경량 SVG path)
   returnedAt: string | null; // 반납 일시
   returnApprover?: string | null; // 반납 승인자 (필수 선택/입력)
   returnNotes?: string | null; // 반납 확인 비고 (예: 1대 미반납, 파손 등 특수 상황 메모)

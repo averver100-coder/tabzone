@@ -1,7 +1,7 @@
 {
-  "version": "V2026.11.28.02",
+  "version": "V2026.11.28.03",
   "buildDate": "2026.11.28",
-  "patch": 2,
-  "buildId": "tabzone-V2026.11.28.02",
-  "cacheName": "tabzone-cache-V2026.11.28.02"
+  "patch": 3,
+  "buildId": "tabzone-V2026.11.28.03",
+  "cacheName": "tabzone-cache-V2026.11.28.03"
 }

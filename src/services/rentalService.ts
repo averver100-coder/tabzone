@@ -15,6 +15,8 @@ import {
   where,
 } from 'firebase/firestore';
 import { db } from '../lib/firebase';
+import { formatTimeHHMM } from '../lib/periodSchedule';
+import { isValidSvgSignaturePath } from '../components/SignaturePad';
 import { CartCapacity, CartType, Rental, RentalStatus } from '../types';
 import { createAuditLog } from './auditService';
 import { triggerAutoBackupIfNeeded } from './backupService';
@@ -506,10 +508,20 @@ export async function createRental(
     cartUsed: CartType;
     quantity: number;
     approver: string;
+    expectedReturnAt?: string | null;
+    studentSignature?: string | null;
   }
 ): Promise<Rental> {
   const rentalId = 'rent_' + Date.now() + '_' + Math.random().toString(36).substring(2, 6);
   const docRef = doc(db, RENTALS_COLLECTION, rentalId);
+
+  const safeExpectedReturnAt =
+    data.expectedReturnAt && !Number.isNaN(new Date(data.expectedReturnAt).getTime())
+      ? new Date(data.expectedReturnAt).toISOString()
+      : null;
+  const safeStudentSignature = isValidSvgSignaturePath(data.studentSignature)
+    ? data.studentSignature!.trim()
+    : null;
 
   const newRental: Rental = {
     id: rentalId,
@@ -522,6 +534,9 @@ export async function createRental(
     quantity: Math.min(30, Math.max(1, Number(data.quantity) || 20)),
     approver: data.approver.trim(),
     status: '대여 중',
+    expectedReturnAt: safeExpectedReturnAt,
+    extendedCount: 0,
+    studentSignature: safeStudentSignature,
     returnedAt: null,
     createdByEmail: operator.email,
   };
@@ -546,11 +561,16 @@ export async function createRental(
     console.error('Firestore setDoc notice for rental, preserved locally:', error);
   }
 
+  const expectedLabel = safeExpectedReturnAt
+    ? `, 반납예정: ${formatTimeHHMM(safeExpectedReturnAt)}`
+    : '';
+  const signLabel = safeStudentSignature ? ', 수령서명: 완료' : '';
+
   await createAuditLog(
     operator,
     '대여 등록',
     `${data.teacherName} 선생님 (${data.gradeClass}) ${data.cartUsed} ${newRental.quantity}대 대여`,
-    `교시: ${data.period}, 승인: ${data.approver}, 수령학생: ${newRental.studentRep}`
+    `교시: ${data.period}${expectedLabel}, 승인: ${data.approver}, 수령학생: ${newRental.studentRep}${signLabel}`
   );
 
   triggerAutoBackupIfNeeded(
@@ -559,6 +579,65 @@ export async function createRental(
   ).catch(() => {});
 
   return newRental;
+}
+
+/**
+ * Extend an active rental for consecutive class / extra time.
+ * Performs a single Firestore updateDoc (1 write, 0 reads) and immediately syncs local state & cache.
+ */
+export async function extendRental(
+  operator: { uid: string; email: string },
+  rental: Rental,
+  extensionData: {
+    period: string;
+    expectedReturnAt: string;
+  }
+): Promise<Rental> {
+  const docRef = doc(db, RENTALS_COLLECTION, rental.id);
+  const nextPeriod = (extensionData.period || rental.period).trim().slice(0, 50);
+  const nextExpectedIso = new Date(extensionData.expectedReturnAt).toISOString();
+  const nextExtendedCount = (Number(rental.extendedCount) || 0) + 1;
+
+  const updatedRental: Rental = {
+    ...rental,
+    period: nextPeriod,
+    expectedReturnAt: nextExpectedIso,
+    extendedCount: nextExtendedCount,
+    updatedByEmail: operator.email,
+  };
+
+  // Immediately update active cache & localStorage without any Firestore read
+  cachedActiveRentals = sortRentalsDesc([
+    updatedRental,
+    ...(cachedActiveRentals ?? []).filter((r) => r.id !== rental.id),
+  ]);
+  syncCombinedCacheToLocalStorage();
+
+  try {
+    await updateDoc(docRef, {
+      period: nextPeriod,
+      expectedReturnAt: nextExpectedIso,
+      extendedCount: nextExtendedCount,
+      updatedByEmail: operator.email,
+    });
+  } catch (error) {
+    console.warn('Firestore extendRental updateDoc notice, updated locally:', error);
+  }
+
+  const nextHHMM = formatTimeHHMM(nextExpectedIso);
+  await createAuditLog(
+    operator,
+    '대여 연장',
+    `${rental.teacherName} 선생님 (${rental.gradeClass}) ${rental.cartUsed} ${rental.quantity}대 연강 연장 (${nextPeriod} / ~${nextHHMM})`,
+    `기존교시: ${rental.period} → 변경교시: ${nextPeriod}, 예정반납: ${nextHHMM}, 연장횟수: ${nextExtendedCount}회, 처리자: ${operator.email}`
+  );
+
+  triggerAutoBackupIfNeeded(
+    operator,
+    `태블릿 연강 연장 (${rental.teacherName} / ${rental.gradeClass} → ${nextPeriod})`
+  ).catch(() => {});
+
+  return updatedRental;
 }
 
 /**

@@ -2,12 +2,15 @@ import {
   AlertCircle,
   Building,
   Check,
+  ChevronDown,
   Clock,
   History,
   Info,
   Loader2,
   Minus,
+  PenTool,
   Plus,
+  RotateCcw,
   ShieldCheck,
   Sparkles,
   Tablet,
@@ -16,8 +19,14 @@ import {
   X,
 } from 'lucide-react';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  buildExpectedReturnIso,
+  getRecommendedReturnTimeHHMM,
+  TIMETABLE_PERIOD_LABELS,
+} from '../lib/periodSchedule';
 import { Approver, CartCapacity, CartType, Rental, Teacher } from '../types';
 import { ScrollToTopButton } from './ScrollToTopButton';
+import { SignaturePad } from './SignaturePad';
 
 interface RentalFormModalProps {
   isOpen: boolean;
@@ -35,6 +44,8 @@ interface RentalFormModalProps {
     cartUsed: CartType;
     quantity: number;
     approver: string;
+    expectedReturnAt?: string | null;
+    studentSignature?: string | null;
   }) => Promise<void>;
   isSubmitting: boolean;
   rentals?: Rental[];
@@ -76,16 +87,7 @@ function saveLocalStudentRep(name: string, gradeClass: string) {
 }
 
 // School timetable from 2026.03.04 schedule
-const TIMETABLE_PERIODS = [
-  '1교시',
-  '2교시',
-  '3교시',
-  '4교시',
-  '점심 시간',
-  '5교시',
-  '6교시',
-  '7교시',
-];
+const TIMETABLE_PERIODS = TIMETABLE_PERIOD_LABELS;
 
 // Grade & Class specifications:
 // 1학년: 10반, 2학년: 9반, 3학년: 11반
@@ -314,17 +316,27 @@ const QuantitySelectorSection = React.memo<QuantitySelectorSectionProps>(({
 });
 QuantitySelectorSection.displayName = 'QuantitySelectorSection';
 
-// 3. Period Selector Component
+// 3. Period & Expected Return Time Selector Component
 interface PeriodSelectorSectionProps {
   period: string;
+  expectedReturnTime: string;
+  recommendedReturnTime: string;
+  isReturnTimeManual: boolean;
   onSelectPeriod: (val: string) => void;
+  onExpectedReturnTimeChange: (val: string) => void;
+  onResetRecommendedTime: () => void;
   showTimetableInfo: boolean;
   onToggleTimetableInfo: () => void;
 }
 
 const PeriodSelectorSection = React.memo<PeriodSelectorSectionProps>(({
   period,
+  expectedReturnTime,
+  recommendedReturnTime,
+  isReturnTimeManual,
   onSelectPeriod,
+  onExpectedReturnTimeChange,
+  onResetRecommendedTime,
   showTimetableInfo,
   onToggleTimetableInfo,
 }) => {
@@ -333,7 +345,7 @@ const PeriodSelectorSection = React.memo<PeriodSelectorSectionProps>(({
       <div className="flex items-center justify-between">
         <label className="text-sm font-bold text-slate-800 flex items-center gap-2">
           <Clock className="w-4 h-4 text-blue-600" />
-          <span>사용 교시</span>
+          <span>사용 교시 · 예정 반납 시각</span>
         </label>
         <button
           type="button"
@@ -363,20 +375,54 @@ const PeriodSelectorSection = React.memo<PeriodSelectorSectionProps>(({
         </div>
       )}
 
-      <select
-        value={period}
-        onChange={(e) => onSelectPeriod(e.target.value)}
-        className={`w-full h-11 px-3.5 rounded-xl border bg-white text-sm font-bold text-slate-800 focus:ring-2 focus:ring-blue-100 cursor-pointer shadow-xs ${
-          !period ? 'border-slate-300 text-slate-400' : 'border-blue-500'
-        }`}
-      >
-        <option value="">교시를 선택해 주세요</option>
-        {TIMETABLE_PERIODS.map((opt) => (
-          <option key={opt} value={opt} className="text-slate-800">
-            {opt}
-          </option>
-        ))}
-      </select>
+      <div className="grid grid-cols-2 gap-3">
+        <select
+          value={period}
+          onChange={(e) => onSelectPeriod(e.target.value)}
+          className={`w-full h-11 px-3.5 rounded-xl border bg-white text-sm font-bold text-slate-800 focus:ring-2 focus:ring-blue-100 cursor-pointer shadow-xs ${
+            !period ? 'border-slate-300 text-slate-400' : 'border-blue-500'
+          }`}
+        >
+          <option value="">교시를 선택해 주세요</option>
+          {TIMETABLE_PERIODS.map((opt) => (
+            <option key={opt} value={opt} className="text-slate-800">
+              {opt}
+            </option>
+          ))}
+        </select>
+
+        <div className="relative">
+          <input
+            type="time"
+            value={expectedReturnTime}
+            onChange={(e) => onExpectedReturnTimeChange(e.target.value)}
+            aria-label="예정 반납 시각"
+            title="교시 선택 시 자동 추천되며 직접 수정할 수 있습니다."
+            className={`w-full h-11 px-3 rounded-xl border bg-white text-sm font-mono font-bold focus:outline-none focus:ring-2 focus:ring-blue-100 shadow-xs ${
+              expectedReturnTime
+                ? 'border-indigo-400 text-indigo-950 bg-indigo-50/30'
+                : 'border-slate-300 text-slate-500'
+            }`}
+          />
+          {expectedReturnTime && (
+            <div className="mt-1 flex items-center justify-between text-[10px] font-bold px-0.5">
+              <span className={isReturnTimeManual ? 'text-amber-700' : 'text-indigo-600'}>
+                {isReturnTimeManual ? '직접 수정됨' : '교시 기준 자동 추천'}
+              </span>
+              {isReturnTimeManual && recommendedReturnTime && (
+                <button
+                  type="button"
+                  onClick={onResetRecommendedTime}
+                  className="inline-flex items-center gap-0.5 text-blue-600 hover:text-blue-800 underline cursor-pointer"
+                >
+                  <RotateCcw className="w-2.5 h-2.5" />
+                  <span>추천({recommendedReturnTime})</span>
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
     </div>
   );
 });
@@ -693,6 +739,72 @@ const ApproverSelectorSection = React.memo<ApproverSelectorSectionProps>(({
 });
 ApproverSelectorSection.displayName = 'ApproverSelectorSection';
 
+// 8. Optional Collapsible Student Signature Pad Section
+interface OptionalSignatureSectionProps {
+  isOpen: boolean;
+  signature: string;
+  studentRep: string;
+  onToggle: () => void;
+  onChange: (svgPath: string) => void;
+}
+
+const OptionalSignatureSection = React.memo<OptionalSignatureSectionProps>(({
+  isOpen,
+  signature,
+  studentRep,
+  onToggle,
+  onChange,
+}) => {
+  const hasSigned = Boolean(signature);
+
+  return (
+    <div className="rounded-2xl border border-slate-200 bg-slate-50/80 overflow-hidden">
+      <button
+        type="button"
+        onClick={onToggle}
+        aria-expanded={isOpen}
+        className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-left hover:bg-slate-100/80 transition cursor-pointer select-none"
+      >
+        <div className="flex items-center gap-2 min-w-0">
+          <PenTool className="w-4 h-4 text-indigo-600 shrink-0" />
+          <span className="text-xs sm:text-sm font-bold text-slate-800 truncate">
+            학생 수령 대표자 서명
+          </span>
+          <span
+            className={`px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0 ${
+              hasSigned
+                ? 'bg-emerald-100 text-emerald-700 border border-emerald-200'
+                : 'bg-slate-200/80 text-slate-600'
+            }`}
+          >
+            {hasSigned ? '서명 완료' : '선택'}
+          </span>
+        </div>
+        <span className="inline-flex items-center gap-1 text-[11px] font-bold text-slate-500 shrink-0">
+          <span>{isOpen ? '접기' : '서명하기'}</span>
+          <ChevronDown
+            className={`w-3.5 h-3.5 transition-transform duration-200 ${
+              isOpen ? 'rotate-180' : ''
+            }`}
+          />
+        </span>
+      </button>
+
+      {isOpen && (
+        <div className="px-3.5 pb-3 pt-1 border-t border-slate-200/70 space-y-1.5">
+          <p className="text-[11px] text-slate-500 font-medium">
+            {studentRep.trim()
+              ? `[${studentRep.trim()}] 학생의 수령 확인 서명을 남길 수 있습니다 (생략 가능).`
+              : '수령 대표자 확인 서명 패드입니다. 필요 시 손가락이나 S펜으로 서명해 주세요 (생략 가능).'}
+          </p>
+          <SignaturePad value={signature} onChange={onChange} />
+        </div>
+      )}
+    </div>
+  );
+});
+OptionalSignatureSection.displayName = 'OptionalSignatureSection';
+
 /* =========================================================================
    Main RentalFormModal Component
    ========================================================================= */
@@ -711,10 +823,14 @@ export const RentalFormModal: React.FC<RentalFormModalProps> = ({
 }) => {
   const [cartUsed, setCartUsed] = useState<CartType>(recommendedCart);
   const [period, setPeriod] = useState<string>('');
+  const [expectedReturnTime, setExpectedReturnTime] = useState<string>('');
+  const [isReturnTimeManual, setIsReturnTimeManual] = useState<boolean>(false);
   const [grade, setGrade] = useState<string>('');
   const [classNum, setClassNum] = useState<string>('');
   const [teacherName, setTeacherName] = useState<string>('');
   const [studentRep, setStudentRep] = useState<string>('');
+  const [studentSignature, setStudentSignature] = useState<string>('');
+  const [isSignatureOpen, setIsSignatureOpen] = useState<boolean>(false);
   const [quantity, setQuantity] = useState<number>(20);
   const [approver, setApprover] = useState<string>('');
   const [missingFields, setMissingFields] = useState<string[]>([]);
@@ -728,10 +844,14 @@ export const RentalFormModal: React.FC<RentalFormModalProps> = ({
     if (isOpen) {
       setCartUsed(recommendedCart);
       setPeriod('');
+      setExpectedReturnTime('');
+      setIsReturnTimeManual(false);
       setGrade('');
       setClassNum('');
       setTeacherName('');
       setStudentRep('');
+      setStudentSignature('');
+      setIsSignatureOpen(false);
       setQuantity(20);
       setApprover('');
       setMissingFields([]);
@@ -901,12 +1021,43 @@ export const RentalFormModal: React.FC<RentalFormModalProps> = ({
     setQuantity(Math.min(30, Math.max(1, val)));
   }, []);
 
+  const recommendedReturnTime = useMemo(
+    () => getRecommendedReturnTimeHHMM(period),
+    [period]
+  );
+
   const handleSelectPeriod = useCallback((val: string) => {
     setPeriod(val);
+    const rec = getRecommendedReturnTimeHHMM(val);
+    setExpectedReturnTime(rec);
+    setIsReturnTimeManual(false);
   }, []);
+
+  const handleExpectedReturnTimeChange = useCallback(
+    (val: string) => {
+      setExpectedReturnTime(val);
+      const rec = getRecommendedReturnTimeHHMM(period);
+      setIsReturnTimeManual(Boolean(val && rec && val !== rec));
+    },
+    [period]
+  );
+
+  const handleResetRecommendedTime = useCallback(() => {
+    const rec = getRecommendedReturnTimeHHMM(period);
+    setExpectedReturnTime(rec);
+    setIsReturnTimeManual(false);
+  }, [period]);
 
   const handleToggleTimetableInfo = useCallback(() => {
     setShowTimetableInfo((prev) => !prev);
+  }, []);
+
+  const handleToggleSignature = useCallback(() => {
+    setIsSignatureOpen((prev) => !prev);
+  }, []);
+
+  const handleSignatureChange = useCallback((svgPath: string) => {
+    setStudentSignature(svgPath);
   }, []);
 
   const handleSelectTeacher = useCallback((name: string) => {
@@ -978,6 +1129,10 @@ export const RentalFormModal: React.FC<RentalFormModalProps> = ({
 
     setMissingFields([]);
     const combinedGradeClass = `${grade} ${classNum}`;
+    const resolvedTimeHHMM = expectedReturnTime || getRecommendedReturnTimeHHMM(period);
+    const expectedReturnIso = resolvedTimeHHMM
+      ? buildExpectedReturnIso(resolvedTimeHHMM)
+      : null;
 
     try {
       saveLocalStudentRep(studentRep.trim(), combinedGradeClass);
@@ -989,6 +1144,8 @@ export const RentalFormModal: React.FC<RentalFormModalProps> = ({
         cartUsed,
         quantity,
         approver,
+        expectedReturnAt: expectedReturnIso,
+        studentSignature: studentSignature || null,
       });
       onClose();
     } catch (err: any) {
@@ -1071,14 +1228,28 @@ export const RentalFormModal: React.FC<RentalFormModalProps> = ({
                 onAdjustQuantity={handleAdjustQuantity}
                 onSetQuantity={handleSetQuantity}
               />
+
+              {/* 2-B. Optional Student Signature Pad (Collapsible, Non-Mandatory) */}
+              <OptionalSignatureSection
+                isOpen={isSignatureOpen}
+                signature={studentSignature}
+                studentRep={studentRep}
+                onToggle={handleToggleSignature}
+                onChange={handleSignatureChange}
+              />
             </div>
 
             {/* Right Column: Period, Grade/Class, Teacher, Student, Approver */}
             <div className="space-y-3.5 flex flex-col justify-between">
-              {/* 3. Period Selection (Memoized) */}
+              {/* 3. Period & Expected Return Time Selection (Memoized) */}
               <PeriodSelectorSection
                 period={period}
+                expectedReturnTime={expectedReturnTime}
+                recommendedReturnTime={recommendedReturnTime}
+                isReturnTimeManual={isReturnTimeManual}
                 onSelectPeriod={handleSelectPeriod}
+                onExpectedReturnTimeChange={handleExpectedReturnTimeChange}
+                onResetRecommendedTime={handleResetRecommendedTime}
                 showTimetableInfo={showTimetableInfo}
                 onToggleTimetableInfo={handleToggleTimetableInfo}
               />

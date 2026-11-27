@@ -9,10 +9,12 @@ import {
   CheckCircle2,
   ChevronDown,
   Clock,
+  FastForward,
   FileText,
   Filter,
   Layers,
   Loader2,
+  PenTool,
   RotateCcw,
   Search,
   ShieldCheck,
@@ -23,9 +25,15 @@ import {
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import React, { useEffect, useRef, useState } from 'react';
+import {
+  formatOverdueDuration,
+  getRentalOverdueInfo,
+} from '../lib/periodSchedule';
 import { Approver, CartType, Rental } from '../types';
+import { ExtendRentalModal } from './ExtendRentalModal';
 import { ReturnConfirmModal } from './ReturnConfirmModal';
 import { ScrollToTopButton } from './ScrollToTopButton';
+import { isValidSvgSignaturePath, SignaturePreview } from './SignaturePad';
 import { WeeklyRentalChart } from './WeeklyRentalChart';
 
 interface RentalListProps {
@@ -49,6 +57,11 @@ interface RentalListProps {
     returnData: { returnApprover: string; returnNotes: string }
   ) => Promise<void>;
   returningId: string | null;
+  onExtend?: (
+    rental: Rental,
+    extensionData: { period: string; expectedReturnAt: string }
+  ) => Promise<void>;
+  extendingId?: string | null;
 }
 
 export const RentalList: React.FC<RentalListProps> = ({
@@ -65,16 +78,33 @@ export const RentalList: React.FC<RentalListProps> = ({
 
   onReturn,
   returningId,
+  onExtend,
+  extendingId = null,
 }) => {
   const [activeTab, setActiveTab] = useState<'active' | 'returned' | 'all'>('active');
   const [filterCart, setFilterCart] = useState<'ALL' | '보관함 1' | '보관함 2'>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
   const [returnTargetRental, setReturnTargetRental] = useState<Rental | null>(null);
+  const [extendTargetRental, setExtendTargetRental] = useState<Rental | null>(null);
+  const [viewingSignatureRental, setViewingSignatureRental] = useState<Rental | null>(null);
   const [isWeeklyChartOpen, setIsWeeklyChartOpen] = useState(false);
   const [recentlyReturnedIds, setRecentlyReturnedIds] = useState<Set<string>>(new Set());
   const [expandedReturnIds, setExpandedReturnIds] = useState<Set<string>>(new Set());
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const returnHighlightTimersRef = useRef<Array<ReturnType<typeof setTimeout>>>([]);
   const listScrollRef = useRef<HTMLDivElement | null>(null);
+
+  const activeCountForClock = rentals.filter((r) => r.status === '대여 중').length;
+
+  // Local browser clock tick (every 60s, ONLY while active rentals exist — 0 Firestore/network calls)
+  useEffect(() => {
+    if (activeCountForClock === 0) return;
+    setNowMs(Date.now());
+    const timer = setInterval(() => {
+      setNowMs(Date.now());
+    }, 60000);
+    return () => clearInterval(timer);
+  }, [activeCountForClock]);
 
   // Clean up highlight timers on unmount
   useEffect(() => {
@@ -84,17 +114,18 @@ export const RentalList: React.FC<RentalListProps> = ({
     };
   }, []);
 
-  // Close weekly chart modal with Escape key
+  // Close weekly chart or signature viewer modal with Escape key
   useEffect(() => {
-    if (!isWeeklyChartOpen) return;
+    if (!isWeeklyChartOpen && !viewingSignatureRental) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setIsWeeklyChartOpen(false);
+        setViewingSignatureRental(null);
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isWeeklyChartOpen]);
+  }, [isWeeklyChartOpen, viewingSignatureRental]);
 
   // Reset UI filters/tabs purely in memory when returning to idle screensaver (0 Firestore reads)
   useEffect(() => {
@@ -104,6 +135,8 @@ export const RentalList: React.FC<RentalListProps> = ({
       setSearchQuery('');
       setExpandedReturnIds(new Set());
       setIsWeeklyChartOpen(false);
+      setExtendTargetRental(null);
+      setViewingSignatureRental(null);
     }
   }, [idleResetSignal]);
 
@@ -439,7 +472,9 @@ export const RentalList: React.FC<RentalListProps> = ({
           </div>
         ) : (
           filteredRentals.slice(0, visibleCount).map((rental) => {
-            const isOverdue = false;
+            const overdueInfo = getRentalOverdueInfo(rental, nowMs);
+            const isOverdue = overdueInfo.isOverdue;
+            const hasSignature = isValidSvgSignaturePath(rental.studentSignature);
             const isCart1 = rental.cartUsed === '보관함 1' || rental.cartUsed === 'A보관함';
             const cartDisplay = isCart1 ? '보관함 1' : '보관함 2';
             const cartNum = isCart1 ? '1' : '2';
@@ -466,7 +501,7 @@ export const RentalList: React.FC<RentalListProps> = ({
                   isRecentlyReturned
                     ? 'bg-gradient-to-r from-emerald-100/90 via-emerald-50/90 to-white border-l-4 border-emerald-500 shadow-md ring-2 ring-emerald-400/80 animate-return-success'
                     : isOverdue
-                    ? 'bg-rose-50/60 border-l-4 border-rose-500'
+                    ? 'bg-gradient-to-r from-rose-50/90 via-rose-50/40 to-white border-l-4 border-rose-500 hover:bg-rose-50'
                     : rental.status === '대여 중'
                     ? 'hover:bg-slate-50/80 bg-white border-l-4 border-transparent'
                     : isNotesWarning
@@ -523,6 +558,29 @@ export const RentalList: React.FC<RentalListProps> = ({
                           <Clock className="w-3.5 h-3.5 text-slate-400 shrink-0" />
                           <span>대여 {createdFormatted}</span>
                         </span>
+                        {rental.status === '대여 중' && overdueInfo.expectedHHMM && (
+                          <span
+                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border font-bold ${
+                              isOverdue
+                                ? 'bg-rose-100 text-rose-800 border-rose-300 shadow-2xs'
+                                : 'bg-indigo-50 text-indigo-700 border-indigo-200'
+                            }`}
+                            title={
+                              isOverdue
+                                ? `예정 반납 시각(${overdueInfo.expectedHHMM})보다 ${formatOverdueDuration(
+                                    overdueInfo.overdueMinutes
+                                  )} 경과됨`
+                                : `예정 반납 시각: ${overdueInfo.expectedHHMM}`
+                            }
+                          >
+                            {isOverdue ? (
+                              <AlertTriangle className="w-3 h-3 text-rose-600 shrink-0" />
+                            ) : (
+                              <Clock className="w-3 h-3 text-indigo-500 shrink-0" />
+                            )}
+                            <span>예정 {overdueInfo.expectedHHMM}</span>
+                          </span>
+                        )}
                         {rental.status === '반납 완료' && returnedFormatted && (
                           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50/90 text-emerald-800 border border-emerald-200 font-bold shadow-2xs">
                             <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
@@ -538,6 +596,17 @@ export const RentalList: React.FC<RentalListProps> = ({
                             <User className="w-3 h-3 text-slate-400 shrink-0" />
                             <span>수령: {rental.studentRep}</span>
                           </span>
+                        )}
+                        {hasSignature && (
+                          <button
+                            type="button"
+                            onClick={() => setViewingSignatureRental(rental)}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-indigo-50 hover:bg-indigo-100 active:scale-95 text-indigo-700 border border-indigo-200 transition cursor-pointer"
+                            title={`${rental.studentRep} 수령 서명 보기`}
+                          >
+                            <PenTool className="w-3 h-3 shrink-0" />
+                            <span>서명</span>
+                          </button>
                         )}
                         <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-purple-50 text-purple-800 border border-purple-200">
                           <ShieldCheck className="w-3 h-3 text-purple-600 shrink-0" />
@@ -566,21 +635,42 @@ export const RentalList: React.FC<RentalListProps> = ({
                   </div>
 
                   {/* Right: Status Pill & Action Button */}
-                  <div className="flex items-center justify-end gap-2 shrink-0 pt-1.5 xl:pt-0 border-t xl:border-t-0 border-slate-100 whitespace-nowrap">
+                  <div className="flex items-center justify-end gap-1.5 sm:gap-2 shrink-0 pt-1.5 xl:pt-0 border-t xl:border-t-0 border-slate-100 whitespace-nowrap">
                     {rental.status === '대여 중' ? (
                       <>
                         {isOverdue && (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-rose-600 text-white text-[11px] font-black shadow-2xs animate-pulse">
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-rose-600 text-white text-[11px] font-black shadow-2xs">
                             <AlertTriangle className="w-3 h-3 shrink-0" />
-                            <span>마감시간 초과</span>
+                            <span>지연 +{formatOverdueDuration(overdueInfo.overdueMinutes)}</span>
                           </span>
                         )}
                         <span className="px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-900 text-xs font-bold border border-amber-300 shadow-2xs">
                           대여 중 ({rental.quantity}대)
                         </span>
+                        {onExtend && (
+                          <button
+                            type="button"
+                            disabled={extendingId === rental.id || returningId === rental.id}
+                            onClick={() => setExtendTargetRental(rental)}
+                            className="h-8.5 sm:h-9 px-2.5 sm:px-3 rounded-xl bg-indigo-50 hover:bg-indigo-100 active:scale-95 disabled:opacity-50 text-indigo-700 border border-indigo-200 text-xs font-bold shadow-2xs flex items-center gap-1 transition cursor-pointer"
+                            title="기존 정보 그대로 다음 교시/추가 시간 연강 연장"
+                          >
+                            {extendingId === rental.id ? (
+                              <>
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                <span>연장 중...</span>
+                              </>
+                            ) : (
+                              <>
+                                <FastForward className="w-3.5 h-3.5" />
+                                <span>연장</span>
+                              </>
+                            )}
+                          </button>
+                        )}
                         <button
                           type="button"
-                          disabled={returningId === rental.id}
+                          disabled={returningId === rental.id || extendingId === rental.id}
                           onClick={() => {
                             onOpenReturnModal?.();
                             setReturnTargetRental(rental);
@@ -683,6 +773,28 @@ export const RentalList: React.FC<RentalListProps> = ({
                             </div>
                           </>
                         )}
+                        {hasSignature && (
+                          <>
+                            <span className="text-emerald-300 hidden sm:inline">|</span>
+                            <div className="flex items-center gap-2 font-bold">
+                              <span className="text-emerald-700 inline-flex items-center gap-1">
+                                <PenTool className="w-3 h-3 text-emerald-600 shrink-0" />
+                                <span>수령 서명:</span>
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => setViewingSignatureRental(rental)}
+                                className="cursor-pointer rounded-lg overflow-hidden hover:ring-2 hover:ring-indigo-300 transition"
+                                title="서명 크게 보기"
+                              >
+                                <SignaturePreview
+                                  signature={rental.studentSignature}
+                                  className="w-24 h-8"
+                                />
+                              </button>
+                            </div>
+                          </>
+                        )}
                       </div>
                     </motion.div>
                   )}
@@ -741,7 +853,12 @@ export const RentalList: React.FC<RentalListProps> = ({
         <ScrollToTopButton
           containerRef={listScrollRef}
           watchKey={`${activeTab}-${filterCart}-${filteredRentals.length}-${visibleCount}`}
-          hidden={Boolean(returnTargetRental) || isWeeklyChartOpen}
+          hidden={
+            Boolean(returnTargetRental) ||
+            Boolean(extendTargetRental) ||
+            Boolean(viewingSignatureRental) ||
+            isWeeklyChartOpen
+          }
         />
       </div>
 
@@ -782,6 +899,69 @@ export const RentalList: React.FC<RentalListProps> = ({
             </div>
           </div>
         </div>
+      )}
+
+      {/* Lightweight Student Signature Viewer Modal (0 Firestore reads) */}
+      {viewingSignatureRental && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4 animate-in fade-in duration-150"
+          onClick={() => setViewingSignatureRental(null)}
+          role="dialog"
+          aria-modal="true"
+          aria-label="수령 학생 대표 서명 확인"
+        >
+          <div
+            className="w-full max-w-md bg-white rounded-2xl border border-slate-200 shadow-2xl overflow-hidden animate-in zoom-in-95 duration-150"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-4 py-3 border-b border-slate-200 bg-slate-50 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <div className="w-7 h-7 rounded-lg bg-indigo-100 text-indigo-700 flex items-center justify-center shrink-0">
+                  <PenTool className="w-4 h-4" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-black text-slate-900">수령 대표자 확인 서명</h3>
+                  <p className="text-[11px] text-slate-500 font-medium">
+                    {viewingSignatureRental.gradeClass} · 수령학생: {viewingSignatureRental.studentRep}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setViewingSignatureRental(null)}
+                className="w-8 h-8 rounded-lg bg-white hover:bg-slate-100 border border-slate-200 text-slate-500 hover:text-slate-800 flex items-center justify-center transition cursor-pointer"
+                aria-label="닫기"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-4 space-y-3 bg-slate-50/40">
+              <SignaturePreview
+                signature={viewingSignatureRental.studentSignature}
+                className="w-full h-32 shadow-inner"
+              />
+              <div className="flex items-center justify-between text-xs text-slate-600 font-semibold px-1">
+                <span>
+                  {viewingSignatureRental.teacherName} 선생님 ({viewingSignatureRental.period})
+                </span>
+                <span className="font-mono text-slate-500">
+                  {formatFullDateTime(viewingSignatureRental.createdAt)}
+                </span>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* One-Click Consecutive Class Extension Modal */}
+      {onExtend && (
+        <ExtendRentalModal
+          isOpen={Boolean(extendTargetRental)}
+          rental={extendTargetRental}
+          onClose={() => setExtendTargetRental(null)}
+          onConfirm={onExtend}
+          isSubmitting={Boolean(extendingId && extendTargetRental?.id === extendingId)}
+        />
       )}
 
       {/* Return Confirmation Modal */}

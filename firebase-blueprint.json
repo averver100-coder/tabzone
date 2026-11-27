@@ -52,6 +52,20 @@
           "type": "string",
           "description": "대여 등록 일시 (ISO 형식)"
         },
+        "expectedReturnAt": {
+          "type": "string",
+          "description": "예정 반납 일시 (ISO 형식, 교시 기준 자동 추천 또는 직접 수정)",
+          "maxLength": 64
+        },
+        "extendedCount": {
+          "type": "number",
+          "description": "연강 연장 횟수"
+        },
+        "studentSignature": {
+          "type": "string",
+          "description": "학생 수령 대표자 선택 서명 (경량 SVG 경로 문자열)",
+          "maxLength": 6000
+        },
         "returnedAt": {
           "type": "string",
           "description": "반납 처리 일시 (ISO 형식)"

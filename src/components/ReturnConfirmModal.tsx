@@ -9,6 +9,7 @@ import {
   HelpCircle,
   Loader2,
   MessageSquare,
+  PenTool,
   RotateCcw,
   ShieldCheck,
   Tablet,
@@ -17,8 +18,10 @@ import {
   X,
 } from 'lucide-react';
 import React, { useEffect, useRef, useState } from 'react';
+import { formatTimeHHMM } from '../lib/periodSchedule';
 import { Approver, Rental } from '../types';
 import { ScrollToTopButton } from './ScrollToTopButton';
+import { isValidSvgSignaturePath, SignaturePreview } from './SignaturePad';
 
 interface ReturnConfirmModalProps {
   isOpen: boolean;
@@ -195,7 +198,31 @@ export const ReturnConfirmModal: React.FC<ReturnConfirmModalProps> = ({
                   <ShieldCheck className="w-3.5 h-3.5 text-purple-600" />
                   <span>대여 승인자: <strong className="text-purple-900">{rental.approver}</strong></span>
                 </div>
+                {rental.expectedReturnAt && (
+                  <div className="flex items-center gap-1.5 sm:col-span-2">
+                    <Clock className="w-3.5 h-3.5 text-indigo-500" />
+                    <span>
+                      예정 반납 시각:{' '}
+                      <strong className="font-mono text-indigo-800">
+                        {formatTimeHHMM(rental.expectedReturnAt)}
+                      </strong>
+                    </span>
+                  </div>
+                )}
               </div>
+
+              {isValidSvgSignaturePath(rental.studentSignature) && (
+                <div className="pt-2 border-t border-slate-200/60 flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-1.5 text-xs font-bold text-slate-600 shrink-0">
+                    <PenTool className="w-3.5 h-3.5 text-indigo-600" />
+                    <span>수령 대표자 서명</span>
+                  </div>
+                  <SignaturePreview
+                    signature={rental.studentSignature}
+                    className="w-36 h-12 shrink-0"
+                  />
+                </div>
+              )}
             </div>
 
             {/* Validation Alert */}
