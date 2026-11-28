@@ -11,7 +11,7 @@ import {
   X,
 } from 'lucide-react';
 import React, { useMemo, useState } from 'react';
-import { SUPER_ADMIN_EMAIL } from '../services/authService';
+import { isApprovedAdmin, UNAUTHORIZED_ADMIN_MESSAGE } from '../services/authService';
 import {
   addDevice,
   removeDevice,
@@ -62,12 +62,17 @@ export const DeviceManagementTab: React.FC<DeviceManagementTabProps> = ({
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
 
+  const isAuthorized = isApprovedAdmin(currentUser);
+
   const operator = useMemo(
-    () => ({
-      uid: currentUser?.uid || 'superadmin-sso',
-      email: currentUser?.email || SUPER_ADMIN_EMAIL,
-    }),
-    [currentUser]
+    () =>
+      isAuthorized && currentUser
+        ? {
+            uid: currentUser.uid,
+            email: currentUser.email,
+          }
+        : null,
+    [isAuthorized, currentUser]
   );
 
   const filteredDevices = useMemo(() => {
@@ -103,6 +108,10 @@ export const DeviceManagementTab: React.FC<DeviceManagementTabProps> = ({
 
   const handleAddDevice = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!operator) {
+      onStatusMessage({ type: 'error', text: UNAUTHORIZED_ADMIN_MESSAGE });
+      return;
+    }
     if (!assetNumber.trim()) {
       onStatusMessage({ type: 'error', text: '기기 관리번호(예: TAB1-31)를 입력해 주세요.' });
       return;
@@ -151,6 +160,10 @@ export const DeviceManagementTab: React.FC<DeviceManagementTabProps> = ({
 
   const handleSaveEdit = async (e: React.FormEvent, original: TabletDevice) => {
     e.preventDefault();
+    if (!operator) {
+      onStatusMessage({ type: 'error', text: UNAUTHORIZED_ADMIN_MESSAGE });
+      return;
+    }
     if (!editAssetNumber.trim()) {
       onStatusMessage({ type: 'error', text: '관리번호를 입력해 주세요.' });
       return;
@@ -182,6 +195,10 @@ export const DeviceManagementTab: React.FC<DeviceManagementTabProps> = ({
   };
 
   const handleDelete = async (d: TabletDevice) => {
+    if (!operator) {
+      onStatusMessage({ type: 'error', text: UNAUTHORIZED_ADMIN_MESSAGE });
+      return;
+    }
     setDeletingId(d.id);
     try {
       await removeDevice(operator, d);
@@ -202,6 +219,10 @@ export const DeviceManagementTab: React.FC<DeviceManagementTabProps> = ({
   };
 
   const handleSeedDefaults = async () => {
+    if (!operator) {
+      onStatusMessage({ type: 'error', text: UNAUTHORIZED_ADMIN_MESSAGE });
+      return;
+    }
     setIsResetting(true);
     try {
       await resetDefault60Devices(operator);
@@ -218,6 +239,8 @@ export const DeviceManagementTab: React.FC<DeviceManagementTabProps> = ({
       setIsResetting(false);
     }
   };
+
+  if (!isAuthorized) return null;
 
   const getStatusBadgeStyle = (s: DeviceStatus) => {
     switch (s) {

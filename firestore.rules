@@ -6,79 +6,165 @@ service cloud.firestore {
       return id is string && id.size() > 0 && id.size() <= 128;
     }
 
-    // Rentals collection
+    function isSignedIn() {
+      return request.auth != null
+        && request.auth.token.email is string
+        && request.auth.token.email.size() > 0;
+    }
+
+    function authEmail() {
+      return request.auth.token.email.lower();
+    }
+
+    function authEmailDocId() {
+      return authEmail().replace('[^a-z0-9]', '_');
+    }
+
+    function isBuiltinSuperAdmin() {
+      return isSignedIn()
+        && (authEmail() == 'averver100@gmail.com'
+            || authEmail() == 'edutech@sangilmedia.hs.kr');
+    }
+
+    function isWhitelistEntryActive(data) {
+      return (!('active' in data) || data.active == true)
+        && (!('isActive' in data) || data.isActive == true)
+        && (!('status' in data) || !(data.status in [
+          '정지', '삭제', '비활성', '차단', '미승인', '미등록',
+          '권한 미등록', '권한미등록', '해제', '만료',
+          'suspended', 'deleted', 'disabled', 'inactive',
+          'revoked', 'blocked', 'denied', 'pending', 'rejected', 'unregistered'
+        ]))
+        && (data.role in ['superadmin', 'admin', '관리자', '최고관리자', '슈퍼관리자']);
+    }
+
+    function isWhitelistedAdmin() {
+      return isBuiltinSuperAdmin()
+        || (isSignedIn()
+            && exists(/databases/$(database)/documents/whitelist/$(authEmailDocId()))
+            && isWhitelistEntryActive(
+              get(/databases/$(database)/documents/whitelist/$(authEmailDocId())).data
+            ));
+    }
+
+    function isSuperAdmin() {
+      return isBuiltinSuperAdmin()
+        || (isSignedIn()
+            && exists(/databases/$(database)/documents/whitelist/$(authEmailDocId()))
+            && get(/databases/$(database)/documents/whitelist/$(authEmailDocId())).data.role == 'superadmin'
+            && isWhitelistEntryActive(
+              get(/databases/$(database)/documents/whitelist/$(authEmailDocId())).data
+            ));
+    }
+
+    // Kiosk-only allowed rental transitions (return or consecutive-class extend on active rentals)
+    function isKioskRentalReturn() {
+      return resource.data.status == '대여 중'
+        && request.resource.data.status == '반납 완료'
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'status', 'returnedAt', 'returnApprover', 'returnNotes', 'updatedByEmail'
+        ]);
+    }
+
+    function isKioskRentalExtend() {
+      return resource.data.status == '대여 중'
+        && request.resource.data.status == '대여 중'
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'period', 'expectedReturnAt', 'extendedCount', 'updatedByEmail'
+        ]);
+    }
+
+    // Rentals collection (Kiosk read/create/return/extend + Whitelisted Admin full edit/delete)
     match /rentals/{rentalId} {
       allow read: if true;
       allow create: if isValidId(rentalId)
         && request.resource.data.quantity is number
         && request.resource.data.quantity >= 1
         && request.resource.data.quantity <= 30
-        && request.resource.data.status in ['대여 중', '반납 완료']
-        && request.resource.data.cartUsed is string;
-      allow update: if isValidId(rentalId);
-      allow delete: if true;
+        && request.resource.data.cartUsed is string
+        && (
+          request.resource.data.status == '대여 중'
+          || (isWhitelistedAdmin() && request.resource.data.status in ['대여 중', '반납 완료'])
+        );
+      allow update: if isValidId(rentalId)
+        && (isWhitelistedAdmin() || isKioskRentalReturn() || isKioskRentalExtend());
+      allow delete: if isWhitelistedAdmin();
     }
 
-    // Whitelist collection
+    // Whitelist collection (Self-check get on sign-in; list/write/delete restricted to approved admins)
     match /whitelist/{userId} {
-      allow read: if true;
-      allow create, update: if isValidId(userId);
-      // Delete allowed for all except permanent system admin docs
-      allow delete: if userId != 'averver100_gmail_com' && userId != 'edutech_sangilmedia_hs_kr';
+      allow get: if isWhitelistedAdmin() || (isSignedIn() && userId == authEmailDocId());
+      allow list: if isWhitelistedAdmin();
+      allow create, update: if isValidId(userId)
+        && (
+          isSuperAdmin()
+          || (
+            isWhitelistedAdmin()
+            && userId != 'averver100_gmail_com'
+            && userId != 'edutech_sangilmedia_hs_kr'
+            && request.resource.data.role != 'superadmin'
+          )
+        );
+      allow delete: if isWhitelistedAdmin()
+        && userId != 'averver100_gmail_com'
+        && userId != 'edutech_sangilmedia_hs_kr'
+        && (isSuperAdmin() || resource.data.role != 'superadmin');
     }
 
-    // Teachers collection
+    // Teachers collection (Kiosk read; write/delete restricted to whitelisted active admins)
     match /teachers/{teacherId} {
       allow read: if true;
-      allow create, update: if isValidId(teacherId);
-      allow delete: if true;
+      allow create, update, delete: if isWhitelistedAdmin() && isValidId(teacherId);
     }
 
-    // Approvers collection
+    // Approvers collection (Kiosk read; write/delete restricted to whitelisted active admins)
     match /approvers/{approverId} {
       allow read: if true;
-      allow create, update: if isValidId(approverId);
-      allow delete: if true;
+      allow create, update, delete: if isWhitelistedAdmin() && isValidId(approverId);
     }
 
-    // Audit logs collection (Append-only)
+    // Audit logs collection (Admin-only read; append-only create; immutable)
     match /audit_logs/{logId} {
-      allow read: if true;
+      allow read: if isWhitelistedAdmin();
       allow create: if isValidId(logId)
-        && request.resource.data.userEmail is string;
-      allow update, delete: if false; // Audit logs are immutable
+        && request.resource.data.userEmail is string
+        && request.resource.data.userEmail.size() <= 128;
+      allow update, delete: if false;
     }
 
-    // Settings collection (Operating Hours Schedule, etc.)
+    // Settings collection (Public read; write restricted to whitelisted active admins)
     match /settings/{settingId} {
-      allow read, write: if true;
+      allow read: if true;
+      allow write: if isWhitelistedAdmin();
     }
 
-    // Backups collection (Auto rotating backups & Manual permanent snapshots)
+    // Backups collection (Strictly whitelisted active admins only; immutable snapshots)
     match /backups/{backupId} {
-      allow read: if true;
-      allow create: if isValidId(backupId)
+      allow read: if isWhitelistedAdmin();
+      allow create: if isWhitelistedAdmin()
+        && isValidId(backupId)
         && request.resource.data.backupType in ['auto', 'manual']
         && request.resource.data.createdAt is string
         && request.resource.data.createdAt.size() <= 64;
-      allow update: if false; // Snapshots are immutable
-      allow delete: if isValidId(backupId);
+      allow update: if false;
+      allow delete: if isWhitelistedAdmin() && isValidId(backupId);
     }
 
-    // Devices collection (Tablet device inventory list)
+    // Devices collection (Strictly whitelisted active admins only)
     match /devices/{deviceId} {
-      allow read: if true;
-      allow create, update: if isValidId(deviceId)
+      allow read: if isWhitelistedAdmin();
+      allow create, update: if isWhitelistedAdmin()
+        && isValidId(deviceId)
         && request.resource.data.cartName in ['보관함 1', '보관함 2']
         && request.resource.data.assetNumber is string
         && request.resource.data.assetNumber.size() <= 50
         && request.resource.data.modelName is string
         && request.resource.data.modelName.size() <= 100
         && request.resource.data.status in ['정상', '점검필요', '수리중', '분실/폐기'];
-      allow delete: if isValidId(deviceId);
+      allow delete: if isWhitelistedAdmin() && isValidId(deviceId);
     }
 
-    // Default catch-all
+    // Default catch-all deny
     match /{document=**} {
       allow read, write: if false;
     }

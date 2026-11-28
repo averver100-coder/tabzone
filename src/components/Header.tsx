@@ -10,6 +10,7 @@ import {
   UserCheck,
 } from 'lucide-react';
 import React, { useEffect, useState } from 'react';
+import { isApprovedAdmin, isApprovedSuperAdmin } from '../services/authService';
 import { AuthUser } from '../types';
 import { PWAInstallButton } from './PWAInstallButton';
 import { TabZoneLogo } from './TabZoneLogo';
@@ -170,39 +171,35 @@ export const Header: React.FC<HeaderProps> = React.memo(({
             {isFullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
           </button>
 
-          {currentUser ? (
+          {isApprovedAdmin(currentUser) && currentUser ? (
             <div className="flex flex-wrap items-center justify-end gap-1.5 min-w-0">
-              {/* Master Management Menu Button (Admins & Superadmin) */}
-              {(currentUser.role === 'admin' || currentUser.role === 'superadmin') && (
-                <button
-                  type="button"
-                  onClick={onOpenWhitelist}
-                  className="flex items-center gap-1.5 h-8.5 sm:h-9 px-2.5 sm:px-3 rounded-xl bg-purple-50 hover:bg-purple-100 active:scale-95 text-purple-700 text-xs font-bold border border-purple-200 transition cursor-pointer shadow-xs shrink-0 whitespace-nowrap"
-                  title="대여·반납 내역 수정 / 대여 승인자 / 담당 교사 / 화이트리스트 관리"
-                >
-                  <KeyRound className="w-3.5 h-3.5 shrink-0" />
-                  <span className="whitespace-nowrap">마스터관리</span>
-                </button>
-              )}
+              {/* Master Management Menu Button (Verified Whitelisted Admins & Superadmin) */}
+              <button
+                type="button"
+                onClick={onOpenWhitelist}
+                className="flex items-center gap-1.5 h-8.5 sm:h-9 px-2.5 sm:px-3 rounded-xl bg-purple-50 hover:bg-purple-100 active:scale-95 text-purple-700 text-xs font-bold border border-purple-200 transition cursor-pointer shadow-xs shrink-0 whitespace-nowrap"
+                title="대여·반납 내역 수정 / 대여 승인자 / 담당 교사 / 화이트리스트 관리"
+              >
+                <KeyRound className="w-3.5 h-3.5 shrink-0" />
+                <span className="whitespace-nowrap">마스터관리</span>
+              </button>
 
-              {/* Audit Log Button (Admins & Superadmin) */}
-              {(currentUser.role === 'admin' || currentUser.role === 'superadmin') && (
-                <button
-                  type="button"
-                  onClick={onOpenAuditLogs}
-                  className="flex items-center gap-1.5 h-8.5 sm:h-9 px-2.5 sm:px-3 rounded-xl bg-slate-100 hover:bg-slate-200 active:scale-95 text-slate-700 text-xs font-bold border border-slate-300 transition cursor-pointer shadow-xs shrink-0 whitespace-nowrap"
-                  title="감사 로그 및 변경 이력"
-                >
-                  <FileText className="w-3.5 h-3.5 shrink-0" />
-                  <span className="whitespace-nowrap">감사로그</span>
-                </button>
-              )}
+              {/* Audit Log Button (Verified Whitelisted Admins & Superadmin) */}
+              <button
+                type="button"
+                onClick={onOpenAuditLogs}
+                className="flex items-center gap-1.5 h-8.5 sm:h-9 px-2.5 sm:px-3 rounded-xl bg-slate-100 hover:bg-slate-200 active:scale-95 text-slate-700 text-xs font-bold border border-slate-300 transition cursor-pointer shadow-xs shrink-0 whitespace-nowrap"
+                title="감사 로그 및 변경 이력"
+              >
+                <FileText className="w-3.5 h-3.5 shrink-0" />
+                <span className="whitespace-nowrap">감사로그</span>
+              </button>
 
               {/* User badge */}
               <div className="flex items-center gap-1.5 pl-1.5 border-l border-slate-200 shrink-0">
                 <div className="text-right hidden xl:block leading-tight">
                   <div className="text-xs font-bold text-slate-800 flex items-center justify-end gap-1 whitespace-nowrap">
-                    {currentUser.role === 'superadmin' ? (
+                    {isApprovedSuperAdmin(currentUser) ? (
                       <span className="inline-flex items-center gap-1 text-purple-700 whitespace-nowrap">
                         <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
                         슈퍼관리자

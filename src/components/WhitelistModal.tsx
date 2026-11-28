@@ -22,7 +22,7 @@ import {
   X,
 } from 'lucide-react';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { SUPER_ADMIN_EMAIL } from '../services/authService';
+import { isApprovedAdmin, SUPER_ADMIN_EMAIL } from '../services/authService';
 import { RentalUpdateInput } from '../services/rentalService';
 import { compareTeachers } from '../services/teacherService';
 import { BackupManagementTab } from './BackupManagementTab';
@@ -215,7 +215,7 @@ export const WhitelistModal: React.FC<WhitelistModalProps> = ({
     [rentals]
   );
 
-  if (!isOpen) return null;
+  if (!isOpen || !isApprovedAdmin(currentUser)) return null;
 
   const startEditingRental = (rental: Rental) => {
     setMsg(null);

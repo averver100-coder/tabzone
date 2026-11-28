@@ -39,6 +39,7 @@ import {
   YAxis,
 } from 'recharts';
 import * as XLSX from 'xlsx';
+import { isApprovedSuperAdmin } from '../services/authService';
 import { Approver, AuthUser, Rental, Teacher } from '../types';
 import { ScrollToTopButton } from './ScrollToTopButton';
 
@@ -96,9 +97,9 @@ export const AdminAnalyticsModal: React.FC<AdminAnalyticsModalProps> = ({
   const [rowsPerPage, setRowsPerPage] = useState<number>(15);
   const scrollBodyRef = useRef<HTMLDivElement | null>(null);
 
-  if (!isOpen) return null;
+  if (!isOpen || !isApprovedSuperAdmin(currentUser)) return null;
 
-  // Security Gate
+  // Security Gate (unreachable for unauthorized users; kept as defense in depth)
   if (!currentUser || currentUser.role !== 'superadmin') {
     return (
       <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm">

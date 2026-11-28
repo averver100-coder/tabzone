@@ -38,6 +38,9 @@ export interface WhitelistUser {
   name: string;
   role: 'superadmin' | 'admin';
   department: string;
+  status?: string; // 'active' | '활성' | 'suspended' | '정지' | 'deleted' | '삭제' 등
+  active?: boolean;
+  isActive?: boolean;
   createdAt: string;
   addedBy: string;
 }
@@ -75,6 +78,7 @@ export interface AuthUser {
   photoURL?: string;
   role: UserRole;
   isWhitelisted: boolean;
+  status?: string;
   department?: string;
 }
 

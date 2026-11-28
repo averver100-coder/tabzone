@@ -42,6 +42,7 @@ function ensureAdmins(list: WhitelistUser[]): WhitelistUser[] {
         email: adminEmail,
         name: isSuper ? '슈퍼관리자 (교육정보부)' : '에듀테크 총괄관리자 (상일미디어고)',
         role: 'superadmin',
+        status: 'active',
         department: '교육정보부 총괄',
         createdAt: new Date().toISOString(),
         addedBy: '시스템 영구 보존',
@@ -154,6 +155,7 @@ export async function addWhitelistUser(
     name: newUser.name.trim(),
     department: newUser.department.trim() || '교무실',
     role: newUser.role || 'admin',
+    status: 'active',
     createdAt: new Date().toISOString(),
     addedBy: operator.email,
   };

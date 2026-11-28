@@ -22,7 +22,7 @@ import {
 } from 'lucide-react';
 import React, { useEffect, useMemo, useState } from 'react';
 import { APP_VERSION } from '../lib/appVersion';
-import { SUPER_ADMIN_EMAIL } from '../services/authService';
+import { isApprovedAdmin, UNAUTHORIZED_ADMIN_MESSAGE } from '../services/authService';
 import {
   addBackupsLocalListener,
   backupData,
@@ -99,15 +99,21 @@ export const BackupManagementTab: React.FC<BackupManagementTabProps> = ({
   const [restoreConfirmInput, setRestoreConfirmInput] = useState('');
   const [isRestoring, setIsRestoring] = useState(false);
 
+  const isAuthorized = isApprovedAdmin(currentUser);
+
   const operator = useMemo(
-    () => ({
-      uid: currentUser?.uid || 'superadmin-sso',
-      email: currentUser?.email || SUPER_ADMIN_EMAIL,
-    }),
-    [currentUser]
+    () =>
+      isAuthorized && currentUser
+        ? {
+            uid: currentUser.uid,
+            email: currentUser.email,
+          }
+        : null,
+    [isAuthorized, currentUser]
   );
 
   useEffect(() => {
+    if (!isAuthorized) return;
     let isMounted = true;
     const unsubLocal = addBackupsLocalListener((list) => {
       if (isMounted) setBackups(list);
@@ -124,7 +130,7 @@ export const BackupManagementTab: React.FC<BackupManagementTabProps> = ({
       isMounted = false;
       unsubLocal();
     };
-  }, []);
+  }, [isAuthorized]);
 
   // Strictly separate backups into two distinct lists by backupType
   const manualBackups = useMemo(
@@ -174,6 +180,10 @@ export const BackupManagementTab: React.FC<BackupManagementTabProps> = ({
 
   const handleCreateManualSnapshot = async () => {
     if (isCreatingManual) return;
+    if (!operator) {
+      onStatusMessage({ type: 'error', text: UNAUTHORIZED_ADMIN_MESSAGE });
+      return;
+    }
     setIsCreatingManual(true);
     try {
       const created = await backupData(
@@ -261,6 +271,10 @@ export const BackupManagementTab: React.FC<BackupManagementTabProps> = ({
     e.preventDefault();
     if (!restoreTarget) return;
     if (restoreConfirmInput.trim() !== '복원합니다') return;
+    if (!operator) {
+      onStatusMessage({ type: 'error', text: UNAUTHORIZED_ADMIN_MESSAGE });
+      return;
+    }
 
     setIsRestoring(true);
     try {
@@ -288,6 +302,10 @@ export const BackupManagementTab: React.FC<BackupManagementTabProps> = ({
   };
 
   const handleDeleteBackup = async (backup: BackupRecord) => {
+    if (!operator) {
+      onStatusMessage({ type: 'error', text: UNAUTHORIZED_ADMIN_MESSAGE });
+      return;
+    }
     setDeletingBackupId(backup.id);
     try {
       await deleteBackupSnapshot(operator, backup);
@@ -305,6 +323,8 @@ export const BackupManagementTab: React.FC<BackupManagementTabProps> = ({
       setDeletingBackupId(null);
     }
   };
+
+  if (!isAuthorized) return null;
 
   const renderBackupRow = (backup: BackupRecord, isManual: boolean) => {
     const counts = backup.counts || {

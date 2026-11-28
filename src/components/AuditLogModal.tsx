@@ -14,12 +14,14 @@ import {
   X,
 } from 'lucide-react';
 import React, { useRef, useState } from 'react';
-import { AuditLog } from '../types';
+import { isApprovedAdmin } from '../services/authService';
+import { AuditLog, AuthUser } from '../types';
 import { ScrollToTopButton } from './ScrollToTopButton';
 
 interface AuditLogModalProps {
   isOpen: boolean;
   onClose: () => void;
+  currentUser?: AuthUser | null;
   auditLogs: AuditLog[];
   isLoading?: boolean;
   onRefresh?: () => void | Promise<void>;
@@ -28,6 +30,7 @@ interface AuditLogModalProps {
 export const AuditLogModal: React.FC<AuditLogModalProps> = ({
   isOpen,
   onClose,
+  currentUser,
   auditLogs,
   isLoading = false,
   onRefresh,
@@ -36,7 +39,7 @@ export const AuditLogModal: React.FC<AuditLogModalProps> = ({
   const [filterAction, setFilterAction] = useState<string>('ALL');
   const scrollBodyRef = useRef<HTMLDivElement | null>(null);
 
-  if (!isOpen) return null;
+  if (!isOpen || !isApprovedAdmin(currentUser)) return null;
 
   const actions = Array.from(new Set(auditLogs.map((l) => l.action)));
 
