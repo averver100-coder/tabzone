@@ -56,8 +56,6 @@ import {
   clearAuthSession,
   ensureBuiltinAdminsInDb,
   ensureSuperAdminInDb,
-  isApprovedAdmin,
-  isApprovedSuperAdmin,
   isBuiltinAdmin,
   parseAuthError,
   saveAuthSession,
@@ -65,7 +63,6 @@ import {
   signInWithGoogleRedirect,
   signOutUser,
   SUPER_ADMIN_EMAIL,
-  UNAUTHORIZED_ADMIN_MESSAGE,
   verifyUserWhitelist,
 } from './services/authService';
 import {
@@ -216,8 +213,6 @@ function AppContent() {
   const teachersApproversLoadedRef = useRef(false);
   const isRefreshingRef = useRef(false);
   const isSyncingActiveRef = useRef(false);
-  const authVerifyInFlightRef = useRef<string | null>(null);
-  const verifiedApprovedUidRef = useRef<string | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Modals & Action State
@@ -233,14 +228,26 @@ function AppContent() {
   const [actionNotice, setActionNotice] = useState<string | null>(null);
   const [idleResetSignal, setIdleResetSignal] = useState(0);
 
+  // Unified authorization flags (require explicit whitelist approval + allowed role)
+  const isAuthorizedAdmin = Boolean(
+    currentUser &&
+      currentUser.isWhitelisted === true &&
+      (currentUser.role === 'admin' || currentUser.role === 'superadmin')
+  );
+  const isAuthorizedSuperAdmin = Boolean(
+    currentUser &&
+      currentUser.isWhitelisted === true &&
+      currentUser.role === 'superadmin'
+  );
+
   // Inactivity Kiosk ScreenSaver (30s)
   // On idle transition, only resets local UI state in memory (0 Firestore reads).
   const isAnyModalOpen =
     isRentalModalOpen ||
     isLoginModalOpen ||
-    isWhitelistModalOpen ||
-    isAuditLogsModalOpen ||
-    isAnalyticsModalOpen;
+    (isAuthorizedAdmin && isWhitelistModalOpen) ||
+    (isAuthorizedAdmin && isAuditLogsModalOpen) ||
+    (isAuthorizedSuperAdmin && isAnalyticsModalOpen);
 
   const handleEnterIdle = useCallback(() => {
     setIdleResetSignal((prev) => prev + 1);
@@ -265,7 +272,6 @@ function AppContent() {
         displayName: '최고관리자(SSO)',
         role: 'superadmin',
         isWhitelisted: true,
-        status: 'active',
         department: '교육정보부 총괄',
       };
       setCurrentUser(mockMasterUser);
@@ -276,11 +282,17 @@ function AppContent() {
       return;
     }
 
-    // Fast-path: Restore ONLY built-in superadmin SSO immediately;
-    // non-builtin cached sessions MUST pass live Firestore whitelist verification on auth restoration.
+    // Fast-path: Check cross-domain SSO, persistent storage cache, or URL ticket
     const ssoUser = checkSSORestoration();
-    const isBuiltinSSORestored = Boolean(ssoUser && isBuiltinAdmin(ssoUser.email));
-    if (isBuiltinSSORestored && ssoUser) {
+    const ssoSuperCookie = getCookie('sso_superadmin') || getCookie('tab_sso_user');
+    const hasBuiltinSsoCookie = Boolean(
+      getCookie('master_sso_token') || (ssoSuperCookie && isBuiltinAdmin(ssoSuperCookie))
+    );
+    const isBuiltinSsoSession = Boolean(
+      ssoUser && isBuiltinAdmin(ssoUser.email) && hasBuiltinSsoCookie
+    );
+
+    if (ssoUser && isBuiltinAdmin(ssoUser.email)) {
       setCurrentUser(ssoUser);
       setIsAuthLoading(false);
     }
@@ -289,8 +301,19 @@ function AppContent() {
     let authHandledUid: string | null = null;
     const handleAuthOnce = async (u: User, fromRestore = false) => {
       if (!u || authHandledUid === u.uid) return;
-      if (fromRestore && verifiedApprovedUidRef.current === u.uid) return;
       authHandledUid = u.uid;
+      // Built-in superadmins can skip redundant check on restore;
+      // non-builtin accounts always re-verify once against Firestore whitelist on session restore.
+      const normalizedEmail = (u.email || '').trim().toLowerCase();
+      if (
+        fromRestore &&
+        ssoUser &&
+        isBuiltinAdmin(normalizedEmail) &&
+        ssoUser.isWhitelisted &&
+        ssoUser.email.trim().toLowerCase() === normalizedEmail
+      ) {
+        return;
+      }
       await handlePostAuthUser(u, { fromRestore });
     };
 
@@ -320,15 +343,16 @@ function AppContent() {
         setLoginStatusText('');
       });
 
-    // Listen to Firebase Auth state (always verifies non-builtin accounts against Firestore whitelist on restore)
+    // Listen to Firebase Auth state
     const unsubscribeAuth = onAuthStateChanged(auth, async (firebaseUser) => {
       if (firebaseUser) {
         await handleAuthOnce(firebaseUser, true);
       } else {
         authHandledUid = null;
-        verifiedApprovedUidRef.current = null;
-        if (!isBuiltinSSORestored) {
-          clearAuthSession();
+        if (!isBuiltinSsoSession) {
+          if (ssoUser) {
+            clearAuthSession();
+          }
           setCurrentUser(null);
           setIsWhitelistModalOpen(false);
           setIsAuditLogsModalOpen(false);
@@ -669,8 +693,8 @@ function AppContent() {
   }, [ensureApproversLoaded, refreshActiveRentalsIfStale]);
 
   const handleOpenWhitelistModal = useCallback(() => {
-    if (!isApprovedAdmin(currentUser)) {
-      showToast(`⛔ ${UNAUTHORIZED_ADMIN_MESSAGE}`, 5500);
+    if (!isAuthorizedAdmin) {
+      setIsLoginModalOpen(true);
       return;
     }
     setIsWhitelistModalOpen(true);
@@ -691,11 +715,11 @@ function AppContent() {
         console.warn('Lazy fetch master management data notice:', err);
       }
     })();
-  }, [currentUser, ensureTeachersAndApproversLoaded, ensureReturnedRentalsLoaded]);
+  }, [isAuthorizedAdmin, ensureTeachersAndApproversLoaded, ensureReturnedRentalsLoaded]);
 
   const handleOpenAuditLogsModal = useCallback(() => {
-    if (!isApprovedAdmin(currentUser)) {
-      showToast(`⛔ ${UNAUTHORIZED_ADMIN_MESSAGE}`, 5500);
+    if (!isAuthorizedAdmin) {
+      setIsLoginModalOpen(true);
       return;
     }
     setIsAuditLogsModalOpen(true);
@@ -707,13 +731,10 @@ function AppContent() {
       .finally(() => {
         setIsLoadingAuditLogs(false);
       });
-  }, [currentUser]);
+  }, [isAuthorizedAdmin]);
 
   const handleRefreshAuditLogs = useCallback(async () => {
-    if (!isApprovedAdmin(currentUser)) {
-      showToast(`⛔ ${UNAUTHORIZED_ADMIN_MESSAGE}`, 5500);
-      return;
-    }
+    if (!isAuthorizedAdmin) return;
     setIsLoadingAuditLogs(true);
     try {
       const [logs, count] = await Promise.all([
@@ -725,11 +746,10 @@ function AppContent() {
     } finally {
       setIsLoadingAuditLogs(false);
     }
-  }, [currentUser]);
+  }, [isAuthorizedAdmin]);
 
   const handleOpenAnalyticsModal = useCallback(() => {
-    if (!isApprovedSuperAdmin(currentUser)) {
-      showToast(`⛔ ${UNAUTHORIZED_ADMIN_MESSAGE}`, 5500);
+    if (!isAuthorizedSuperAdmin) {
       return;
     }
     setIsAnalyticsModalOpen(true);
@@ -737,7 +757,7 @@ function AppContent() {
       ensureReturnedRentalsLoaded(false),
       ensureTeachersAndApproversLoaded(false),
     ]);
-  }, [currentUser, ensureReturnedRentalsLoaded, ensureTeachersAndApproversLoaded]);
+  }, [isAuthorizedSuperAdmin, ensureReturnedRentalsLoaded, ensureTeachersAndApproversLoaded]);
 
   // Manual Refresh button handler (On-demand one-shot sync for kiosk screen; guarded by useRef)
   const handleManualRefresh = useCallback(async () => {
@@ -786,98 +806,83 @@ function AppContent() {
     }
   }, []);
 
-  // Unauthorized Account Immediate Kickout: destroy Firebase session, purge caches, close admin UI, return to kiosk
-  const rejectUnauthorizedAccount = async (email: string) => {
-    verifiedApprovedUidRef.current = null;
-    await signOutUser();
-    setCurrentUser(null);
-    setIsWhitelistModalOpen(false);
-    setIsAuditLogsModalOpen(false);
-    setIsAnalyticsModalOpen(false);
-    setIsLoginModalOpen(false);
-    setRejectedEmail(email || null);
-    setAuthError(UNAUTHORIZED_ADMIN_MESSAGE);
-    showToast(`⛔ ${UNAUTHORIZED_ADMIN_MESSAGE}`, 5500);
-  };
-
-  // Post-Authentication Handler with Strict Firestore Whitelist & Active-Status Verification
+  // Post-Authentication Handler with Whitelist Verification (Identical to devicecare)
   const handlePostAuthUser = async (user: User, options?: { fromRestore?: boolean }) => {
     const userEmail = (user.email || '').trim().toLowerCase();
     if (!userEmail) {
-      await rejectUnauthorizedAccount('');
+      await signOutUser();
+      setAuthError('Google 계정에서 이메일 정보를 확인할 수 없습니다. 다시 시도해 주세요.');
+      setIsLoginModalOpen(true);
       return;
     }
 
-    // Concurrency guard to avoid duplicate Firestore getDoc calls for the same uid
-    if (authVerifyInFlightRef.current === user.uid) {
-      return;
-    }
-    authVerifyInFlightRef.current = user.uid;
-
-    try {
-      // 1. Built-in Admin check (averver100@gmail.com, edutech@sangilmedia.hs.kr)
-      if (isBuiltinAdmin(userEmail)) {
-        const isAverver = userEmail === SUPER_ADMIN_EMAIL.toLowerCase();
-        const adminUser: AuthUser = {
-          uid: user.uid,
-          email: userEmail,
-          displayName:
-            user.displayName ||
-            (isAverver ? '최고 관리자 (averver100)' : '에듀테크 총괄관리자 (상일미디어고)'),
-          photoURL: user.photoURL || undefined,
-          role: 'superadmin',
-          isWhitelisted: true,
-          status: 'active',
-          department: '교육정보부 총괄',
-        };
-        verifiedApprovedUidRef.current = user.uid;
-        saveAuthSession(adminUser);
-        setCurrentUser(adminUser);
-        setAuthError(null);
-        setRejectedEmail(null);
-        setIsLoginModalOpen(false);
-        ensureBuiltinAdminsInDb().catch(() => {});
-        if (!options?.fromRestore) {
-          showToast(`${adminUser.displayName} 권한으로 로그인되었습니다.`);
-        }
-        return;
-      }
-
-      // 2. Always verify Firestore whitelist active/approved status on both login & auth restoration (single getDoc)
+    // 1. Built-in Admin check (averver100@gmail.com, edutech@sangilmedia.hs.kr) -> Immediate Bypass!
+    if (isBuiltinAdmin(userEmail)) {
+      const isAverver = userEmail === SUPER_ADMIN_EMAIL.toLowerCase();
+      const adminUser: AuthUser = {
+        uid: user.uid,
+        email: userEmail,
+        displayName:
+          user.displayName ||
+          (isAverver ? '최고 관리자 (averver100)' : '에듀테크 총괄관리자 (상일미디어고)'),
+        photoURL: user.photoURL || undefined,
+        role: 'superadmin',
+        isWhitelisted: true,
+        department: '교육정보부 총괄',
+      };
+      saveAuthSession(adminUser);
+      setCurrentUser(adminUser);
+      setAuthError(null);
+      setRejectedEmail(null);
+      setIsLoginModalOpen(false);
+      ensureBuiltinAdminsInDb().catch(() => {});
       if (!options?.fromRestore) {
-        setLoginStatusText('Firestore 최신 서버 화이트리스트 승인 상태를 확인하는 중...');
+        showToast(`${adminUser.displayName} 권한으로 로그인되었습니다.`);
       }
-      const verification = await verifyUserWhitelist(userEmail, true);
-      if (
-        verification.isWhitelisted &&
-        (verification.role === 'superadmin' || verification.role === 'admin')
-      ) {
-        const authUser: AuthUser = {
-          uid: user.uid,
-          email: userEmail,
-          displayName: user.displayName || verification.userData?.name || userEmail.split('@')[0],
-          photoURL: user.photoURL || undefined,
-          role: verification.role,
-          isWhitelisted: true,
-          status: verification.status || 'active',
-          department: verification.userData?.department,
-        };
-        verifiedApprovedUidRef.current = user.uid;
-        saveAuthSession(authUser);
-        setCurrentUser(authUser);
-        setAuthError(null);
-        setRejectedEmail(null);
-        setIsLoginModalOpen(false);
-        if (!options?.fromRestore) {
-          showToast(`${authUser.displayName} 선생님 로그인 완료`);
-        }
+      return;
+    }
+
+    // 2. Standard teacher whitelist check (always forces 1-shot Firestore verification for non-builtin accounts)
+    if (!options?.fromRestore) {
+      setLoginStatusText('Firestore 최신 서버 화이트리스트 인가 권한을 확인하는 중...');
+    }
+    const verification = await verifyUserWhitelist(userEmail, true);
+    if (
+      verification.isWhitelisted &&
+      (verification.role === 'admin' || verification.role === 'superadmin')
+    ) {
+      const authUser: AuthUser = {
+        uid: user.uid,
+        email: userEmail,
+        displayName: user.displayName || verification.userData?.name || userEmail.split('@')[0],
+        photoURL: user.photoURL || undefined,
+        role: verification.role,
+        isWhitelisted: true,
+        department: verification.userData?.department,
+      };
+      saveAuthSession(authUser);
+      setCurrentUser(authUser);
+      setAuthError(null);
+      setRejectedEmail(null);
+      setIsLoginModalOpen(false);
+      if (!options?.fromRestore) {
+        showToast(`${authUser.displayName} 선생님 로그인 완료`);
+      }
+    } else {
+      // 3. Rejected: Not whitelisted / deleted / suspended -> Immediate signOut + session cache cleanup
+      await signOutUser();
+      setCurrentUser(null);
+      setIsWhitelistModalOpen(false);
+      setIsAuditLogsModalOpen(false);
+      setIsAnalyticsModalOpen(false);
+      setRejectedEmail(userEmail);
+      setAuthError(
+        `승인되지 않은 Google 계정입니다 (${userEmail}). 화이트리스트에 등록된 인가 계정으로 로그인해 주세요.`
+      );
+      if (!options?.fromRestore) {
+        setIsLoginModalOpen(true);
       } else {
-        // 3. Rejected: Not in whitelist or suspended/deleted -> immediately destroy session & return to kiosk
-        await rejectUnauthorizedAccount(userEmail);
-      }
-    } finally {
-      if (authVerifyInFlightRef.current === user.uid) {
-        authVerifyInFlightRef.current = null;
+        showToast('접근 권한이 해제된 계정으로 감지되어 자동 로그아웃되었습니다.');
       }
     }
   };
@@ -951,38 +956,27 @@ function AppContent() {
     }
   };
 
-  // Cross-Domain srider.kr SSO Session Restoration (strictly verified)
+  // Cross-Domain srider.kr SSO Session Restoration
   const handleCheckSSO = (): boolean => {
     const ssoUser = checkSSORestoration();
-    if (ssoUser && isBuiltinAdmin(ssoUser.email)) {
+    const isValidRole =
+      ssoUser?.isWhitelisted === true &&
+      (ssoUser.role === 'admin' || ssoUser.role === 'superadmin');
+    const isMatchedFirebaseUser =
+      Boolean(
+        ssoUser &&
+          auth.currentUser?.email &&
+          auth.currentUser.email.trim().toLowerCase() === ssoUser.email.trim().toLowerCase()
+      );
+    if (ssoUser && isValidRole && (isBuiltinAdmin(ssoUser.email) || isMatchedFirebaseUser)) {
       setCurrentUser(ssoUser);
       setIsLoginModalOpen(false);
       showToast(`${ssoUser.displayName} 계정으로 통합 세션이 연결되었습니다.`);
       return true;
-    }
-    if (ssoUser && isApprovedAdmin(ssoUser)) {
-      // Verify cached non-builtin user against Firestore whitelist asynchronously before granting access
-      void verifyUserWhitelist(ssoUser.email, true).then(async (verification) => {
-        if (
-          verification.isWhitelisted &&
-          (verification.role === 'superadmin' || verification.role === 'admin')
-        ) {
-          const verifiedUser: AuthUser = {
-            ...ssoUser,
-            role: verification.role,
-            isWhitelisted: true,
-            status: verification.status || 'active',
-          };
-          saveAuthSession(verifiedUser);
-          setCurrentUser(verifiedUser);
-          setIsLoginModalOpen(false);
-          showToast(`${verifiedUser.displayName} 계정으로 통합 세션이 연결되었습니다.`);
-        } else {
-          await rejectUnauthorizedAccount(ssoUser.email);
-        }
-      });
-      return true;
     } else {
+      if (ssoUser && !isBuiltinAdmin(ssoUser.email)) {
+        clearAuthSession();
+      }
       setAuthError('다른 srider.kr 앱의 로그인 세션을 발견하지 못했습니다. Google 계정으로 로그인해 주세요.');
       return false;
     }
@@ -996,7 +990,6 @@ function AppContent() {
       document.cookie =
         'master_sso_token=; expires=Thu, 01 Jan 1970 00:00:00 GMT; Max-Age=0; path=/';
     }
-    verifiedApprovedUidRef.current = null;
     await signOutUser();
     setCurrentUser(null);
     setIsWhitelistModalOpen(false);
@@ -1006,7 +999,7 @@ function AppContent() {
   };
 
   // Toast notice helper (tracks timer to avoid leaks/overlap)
-  const showToast = (text: string, durationMs = 3500) => {
+  const showToast = (text: string) => {
     if (toastTimerRef.current) {
       clearTimeout(toastTimerRef.current);
     }
@@ -1014,7 +1007,7 @@ function AppContent() {
     toastTimerRef.current = setTimeout(() => {
       toastTimerRef.current = null;
       setActionNotice(null);
-    }, durationMs);
+    }, 3500);
   };
 
   // Submit Rental Form
@@ -1127,11 +1120,9 @@ function AppContent() {
     originalRental: Rental,
     updates: RentalUpdateInput
   ) => {
-    if (!isApprovedAdmin(currentUser) || !currentUser) {
-      showToast(`⛔ ${UNAUTHORIZED_ADMIN_MESSAGE}`, 5500);
-      throw new Error(UNAUTHORIZED_ADMIN_MESSAGE);
-    }
-    const operator = { uid: currentUser.uid, email: currentUser.email };
+    const operator = currentUser
+      ? { uid: currentUser.uid, email: currentUser.email }
+      : { uid: 'superadmin-sso', email: SUPER_ADMIN_EMAIL };
 
     const updated = await updateRentalRecord(operator, originalRental, updates);
     setRentals((prev) => prev.map((r) => (r.id === originalRental.id ? updated : r)));
@@ -1155,11 +1146,9 @@ function AppContent() {
 
   // Admin & Superadmin: Delete rental record in Master Management
   const handleDeleteRental = async (rental: Rental) => {
-    if (!isApprovedAdmin(currentUser) || !currentUser) {
-      showToast(`⛔ ${UNAUTHORIZED_ADMIN_MESSAGE}`, 5500);
-      throw new Error(UNAUTHORIZED_ADMIN_MESSAGE);
-    }
-    const operator = { uid: currentUser.uid, email: currentUser.email };
+    const operator = currentUser
+      ? { uid: currentUser.uid, email: currentUser.email }
+      : { uid: 'superadmin-sso', email: SUPER_ADMIN_EMAIL };
 
     await deleteRentalRecord(operator, rental);
     setRentals((prev) => prev.filter((r) => r.id !== rental.id));
@@ -1177,17 +1166,13 @@ function AppContent() {
     showToast(`🗑️ [${rental.teacherName} / ${rental.gradeClass}] 대여 기록이 삭제되었습니다.`);
   };
 
-  // Whitelist management handlers (Verified Approved Admins)
+  // Whitelist management handlers (Superadmin only)
   const handleAddWhitelist = async (newUser: {
     email: string;
     name: string;
     department: string;
   }) => {
-    if (!isApprovedAdmin(currentUser) || !currentUser) {
-      showToast(`⛔ ${UNAUTHORIZED_ADMIN_MESSAGE}`, 5500);
-      throw new Error(UNAUTHORIZED_ADMIN_MESSAGE);
-    }
-    const operator = { uid: currentUser.uid, email: currentUser.email };
+    const operator = currentUser || { uid: 'superadmin-sso', email: SUPER_ADMIN_EMAIL };
     await addWhitelistUser(operator, newUser);
     setWhitelistUsers((prev) => {
       const filtered = prev.filter((u) => u.email.toLowerCase() !== newUser.email.toLowerCase());
@@ -1197,7 +1182,6 @@ function AppContent() {
           name: newUser.name.trim(),
           department: newUser.department.trim() || '교무실',
           role: 'admin',
-          status: 'active',
           createdAt: new Date().toISOString(),
           addedBy: operator.email,
         },
@@ -1208,11 +1192,7 @@ function AppContent() {
   };
 
   const handleRemoveWhitelist = async (email: string) => {
-    if (!isApprovedAdmin(currentUser) || !currentUser) {
-      showToast(`⛔ ${UNAUTHORIZED_ADMIN_MESSAGE}`, 5500);
-      throw new Error(UNAUTHORIZED_ADMIN_MESSAGE);
-    }
-    const operator = { uid: currentUser.uid, email: currentUser.email };
+    const operator = currentUser || { uid: 'superadmin-sso', email: SUPER_ADMIN_EMAIL };
     await removeWhitelistUser(operator, email);
     setWhitelistUsers((prev) => prev.filter((u) => u.email.toLowerCase() !== email.toLowerCase()));
     showToast(`교직원 [${email}] 계정 접근 권한이 해제되었습니다.`);
@@ -1220,11 +1200,7 @@ function AppContent() {
 
   // Teacher management handlers
   const handleAddTeacher = async (newTeacher: { name: string; subject: string }) => {
-    if (!isApprovedAdmin(currentUser) || !currentUser) {
-      showToast(`⛔ ${UNAUTHORIZED_ADMIN_MESSAGE}`, 5500);
-      throw new Error(UNAUTHORIZED_ADMIN_MESSAGE);
-    }
-    const operator = { uid: currentUser.uid, email: currentUser.email };
+    const operator = currentUser || { uid: 'superadmin-sso', email: SUPER_ADMIN_EMAIL };
     const createdTeacher = await addTeacher(operator, newTeacher);
     setTeachers((prev) => {
       if (
@@ -1244,11 +1220,7 @@ function AppContent() {
   };
 
   const handleRemoveTeacher = async (teacherId: string, name: string) => {
-    if (!isApprovedAdmin(currentUser) || !currentUser) {
-      showToast(`⛔ ${UNAUTHORIZED_ADMIN_MESSAGE}`, 5500);
-      throw new Error(UNAUTHORIZED_ADMIN_MESSAGE);
-    }
-    const operator = { uid: currentUser.uid, email: currentUser.email };
+    const operator = currentUser || { uid: 'superadmin-sso', email: SUPER_ADMIN_EMAIL };
     await removeTeacher(operator, teacherId, name);
     setTeachers((prev) => prev.filter((t) => t.id !== teacherId));
     showToast(`담당 교사 [${name}] 선생님이 목록에서 삭제되었습니다.`);
@@ -1256,11 +1228,7 @@ function AppContent() {
 
   // Approver management handlers
   const handleAddApprover = async (newApprover: { name: string; position: string }) => {
-    if (!isApprovedAdmin(currentUser) || !currentUser) {
-      showToast(`⛔ ${UNAUTHORIZED_ADMIN_MESSAGE}`, 5500);
-      throw new Error(UNAUTHORIZED_ADMIN_MESSAGE);
-    }
-    const operator = { uid: currentUser.uid, email: currentUser.email };
+    const operator = currentUser || { uid: 'superadmin-sso', email: SUPER_ADMIN_EMAIL };
     const createdApprover = await addApprover(operator, newApprover);
     setApprovers((prev) => {
       if (
@@ -1279,11 +1247,7 @@ function AppContent() {
   };
 
   const handleRemoveApprover = async (approverId: string, name: string) => {
-    if (!isApprovedAdmin(currentUser) || !currentUser) {
-      showToast(`⛔ ${UNAUTHORIZED_ADMIN_MESSAGE}`, 5500);
-      throw new Error(UNAUTHORIZED_ADMIN_MESSAGE);
-    }
-    const operator = { uid: currentUser.uid, email: currentUser.email };
+    const operator = currentUser || { uid: 'superadmin-sso', email: SUPER_ADMIN_EMAIL };
     await removeApprover(operator, approverId, name);
     setApprovers((prev) => prev.filter((a) => a.id !== approverId));
     showToast(`대여 승인자 [${name}]님이 목록에서 삭제되었습니다.`);
@@ -1293,8 +1257,6 @@ function AppContent() {
   const { cartA, cartB, totalAvailable } = calculateCartCapacities(rentals);
   const recommendedCart = getRecommendedCart(rentals);
   const activeRentals = rentals.filter((r) => r.status === '대여 중');
-  const isAuthorizedAdmin = isApprovedAdmin(currentUser);
-  const isAuthorizedSuperAdmin = isApprovedSuperAdmin(currentUser);
 
 
   return (
@@ -1304,7 +1266,7 @@ function AppContent() {
 
       {/* Header */}
       <Header
-        currentUser={currentUser}
+        currentUser={isAuthorizedAdmin ? currentUser : null}
         onOpenLogin={() => setIsLoginModalOpen(true)}
         onOpenWhitelist={handleOpenWhitelistModal}
         onOpenAuditLogs={handleOpenAuditLogsModal}
@@ -1317,18 +1279,8 @@ function AppContent() {
       {/* Floating Action Notice Toast */}
       {actionNotice && (
         <div className="fixed top-18 left-1/2 -translate-x-1/2 z-50 animate-in fade-in slide-in-from-top-3 duration-200">
-          <div
-            className={`px-5 py-3 rounded-2xl text-white text-xs sm:text-sm font-bold shadow-xl border flex items-center gap-2 backdrop-blur-md ${
-              actionNotice.startsWith('⛔')
-                ? 'bg-rose-950/95 border-rose-500/70'
-                : 'bg-slate-900/95 border-slate-700'
-            }`}
-          >
-            {actionNotice.startsWith('⛔') ? (
-              <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
-            ) : (
-              <CheckCircle className="w-4 h-4 text-emerald-400 shrink-0" />
-            )}
+          <div className="px-5 py-3 rounded-2xl bg-slate-900/95 text-white text-xs sm:text-sm font-bold shadow-xl border border-slate-700 flex items-center gap-2 backdrop-blur-md">
+            <CheckCircle className="w-4 h-4 text-emerald-400 shrink-0" />
             <span>{actionNotice}</span>
           </div>
         </div>
@@ -1337,7 +1289,7 @@ function AppContent() {
       {/* Main Content Area (Galaxy Tab S6 Lite 5:3 Landscape & Desktop Single-Viewport Optimized) */}
       <main className="flex-1 md:min-h-0 md:overflow-hidden max-w-[1440px] w-full mx-auto px-4 sm:px-6 lg:px-8 py-2 sm:py-2.5 flex flex-col gap-2">
 
-        {/* Superadmin Analytics Quick Access Banner (Strictly verified superadmin only) */}
+        {/* Superadmin Analytics Quick Access Banner */}
         {isAuthorizedSuperAdmin && (
           <div className="px-3 sm:px-3.5 py-1.5 sm:py-2 rounded-xl bg-gradient-to-r from-slate-900 via-indigo-950 to-blue-950 text-white border border-indigo-800/40 shadow-xs flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2 shrink-0 animate-in fade-in">
             <div className="flex items-center gap-2.5 min-w-0">
@@ -1473,7 +1425,9 @@ function AppContent() {
 
           <button
             type="button"
-            onClick={() => (isAuthorizedAdmin ? handleOpenWhitelistModal() : setIsLoginModalOpen(true))}
+            onClick={() =>
+              isAuthorizedAdmin ? handleOpenWhitelistModal() : setIsLoginModalOpen(true)
+            }
             className="w-6.5 h-6.5 rounded-full bg-slate-100/70 hover:bg-slate-200/80 active:scale-95 text-slate-400 hover:text-slate-600 transition flex items-center justify-center cursor-pointer"
             title="관리자 설정 (교직원 로그인)"
             aria-label="관리자 설정"
@@ -1515,43 +1469,38 @@ function AppContent() {
         }}
       />
 
-      {isWhitelistModalOpen && isAuthorizedAdmin && (
-        <WhitelistModal
-          isOpen={isWhitelistModalOpen}
-          onClose={() => setIsWhitelistModalOpen(false)}
-          currentUser={currentUser}
-          devices={devices}
-          rentals={rentals}
-          onUpdateRental={handleUpdateRental}
-          onDeleteRental={handleDeleteRental}
-          whitelistUsers={whitelistUsers}
-          onAddUser={handleAddWhitelist}
-          onRemoveUser={handleRemoveWhitelist}
-          teachers={teachers}
-          onAddTeacher={handleAddTeacher}
-          onRemoveTeacher={handleRemoveTeacher}
-          approvers={approvers}
-          onAddApprover={handleAddApprover}
-          onRemoveApprover={handleRemoveApprover}
-          auditLogsCount={auditLogsTotalCount}
-          totalRentalsCount={Math.max(rentalSummaryCounts.totalCount, rentals.length)}
-        />
-      )}
+      <WhitelistModal
+        isOpen={isAuthorizedAdmin && isWhitelistModalOpen}
+        onClose={() => setIsWhitelistModalOpen(false)}
+        currentUser={isAuthorizedAdmin ? currentUser : null}
+        devices={devices}
+        rentals={rentals}
+        onUpdateRental={handleUpdateRental}
+        onDeleteRental={handleDeleteRental}
+        whitelistUsers={whitelistUsers}
+        onAddUser={handleAddWhitelist}
+        onRemoveUser={handleRemoveWhitelist}
+        teachers={teachers}
+        onAddTeacher={handleAddTeacher}
+        onRemoveTeacher={handleRemoveTeacher}
+        approvers={approvers}
+        onAddApprover={handleAddApprover}
+        onRemoveApprover={handleRemoveApprover}
+        auditLogsCount={auditLogsTotalCount}
+        totalRentalsCount={Math.max(rentalSummaryCounts.totalCount, rentals.length)}
+      />
 
-      {isAuditLogsModalOpen && isAuthorizedAdmin && (
-        <AuditLogModal
-          isOpen={isAuditLogsModalOpen}
-          onClose={() => setIsAuditLogsModalOpen(false)}
-          currentUser={currentUser}
-          auditLogs={auditLogs}
-          isLoading={isLoadingAuditLogs}
-          onRefresh={handleRefreshAuditLogs}
-        />
-      )}
+      <AuditLogModal
+        isOpen={isAuthorizedAdmin && isAuditLogsModalOpen}
+        onClose={() => setIsAuditLogsModalOpen(false)}
+        auditLogs={auditLogs}
+        isLoading={isLoadingAuditLogs}
+        onRefresh={handleRefreshAuditLogs}
+      />
 
-      {isAnalyticsModalOpen && isAuthorizedSuperAdmin && (
+      {isAuthorizedSuperAdmin && isAnalyticsModalOpen && (
         <AdminAnalyticsModal
-          isOpen={isAnalyticsModalOpen}
+          isOpen={isAuthorizedSuperAdmin && isAnalyticsModalOpen}
           onClose={() => setIsAnalyticsModalOpen(false)}
           rentals={rentals}
           teachers={teachers}

@@ -19,102 +19,10 @@ export const BUILTIN_ADMIN_EMAILS = [
   'edutech@sangilmedia.hs.kr',
 ];
 
-export const UNAUTHORIZED_ADMIN_MESSAGE =
-  '등록되지 않은 관리자 계정입니다. 최고관리자에게 문의하세요.';
-
-const BLOCKED_WHITELIST_STATUSES = new Set([
-  '정지',
-  '삭제',
-  '비활성',
-  '차단',
-  '미승인',
-  '미등록',
-  '권한 미등록',
-  '권한미등록',
-  '해제',
-  '만료',
-  'suspended',
-  'deleted',
-  'disabled',
-  'inactive',
-  'revoked',
-  'blocked',
-  'denied',
-  'pending',
-  'rejected',
-  'unregistered',
-]);
-
-const APPROVED_WHITELIST_ROLES = new Set([
-  'superadmin',
-  'admin',
-  '관리자',
-  '최고관리자',
-  '슈퍼관리자',
-]);
-
 export function isBuiltinAdmin(email?: string | null): boolean {
   if (!email) return false;
   const normalized = email.trim().toLowerCase();
   return BUILTIN_ADMIN_EMAILS.some((admin) => admin.toLowerCase() === normalized);
-}
-
-/**
- * Validates that a whitelist entry or AuthUser has an approved admin role and is active (not suspended/deleted).
- */
-export function isWhitelistEntryActive(
-  data?: {
-    role?: string;
-    status?: string;
-    active?: boolean;
-    isActive?: boolean;
-  } | null
-): boolean {
-  if (!data) return false;
-  if (data.active === false || data.isActive === false) return false;
-
-  if (typeof data.status === 'string' && data.status.trim().length > 0) {
-    const normalizedStatus = data.status.trim().toLowerCase();
-    if (
-      BLOCKED_WHITELIST_STATUSES.has(normalizedStatus) ||
-      normalizedStatus.includes('정지') ||
-      normalizedStatus.includes('삭제') ||
-      normalizedStatus.includes('미등록') ||
-      normalizedStatus.includes('차단') ||
-      normalizedStatus.includes('비활성')
-    ) {
-      return false;
-    }
-  }
-
-  if (typeof data.role === 'string') {
-    const normalizedRole = data.role.trim().toLowerCase();
-    if (!APPROVED_WHITELIST_ROLES.has(normalizedRole)) {
-      return false;
-    }
-  } else {
-    return false;
-  }
-
-  return true;
-}
-
-/**
- * Strict gate for all admin UI elements, modals, and handlers.
- * Returns true ONLY for verified whitelisted active admin/superadmin users.
- */
-export function isApprovedAdmin(user?: AuthUser | null): boolean {
-  if (!user) return false;
-  if (user.isWhitelisted !== true) return false;
-  if (user.role !== 'superadmin' && user.role !== 'admin') return false;
-  return isWhitelistEntryActive(user);
-}
-
-/**
- * Strict gate for superadmin-only UI elements, analytics, and actions.
- */
-export function isApprovedSuperAdmin(user?: AuthUser | null): boolean {
-  return isApprovedAdmin(user) && user?.role === 'superadmin';
 }
 
 const STORAGE_KEYS = {
@@ -257,7 +165,6 @@ export function checkSSORestoration(): AuthUser | null {
       displayName: '최고관리자(SSO)',
       role: 'superadmin',
       isWhitelisted: true,
-      status: 'active',
       department: '교육정보부 총괄',
     };
   }
@@ -275,7 +182,6 @@ export function checkSSORestoration(): AuthUser | null {
       displayName: isAverver ? '슈퍼관리자 (averver100)' : '에듀테크 총괄관리자 (상일미디어고)',
       role: 'superadmin',
       isWhitelisted: true,
-      status: 'active',
       department: '교육정보부 총괄',
     };
     saveAuthSession(superAdminUser);
@@ -284,7 +190,7 @@ export function checkSSORestoration(): AuthUser | null {
     return superAdminUser;
   }
 
-  // 2. Check local persistent storage (Fast-path cached session — strictly validated)
+  // 2. Check local persistent storage (Fast-path cached session)
   try {
     const rawCache = localStorage.getItem(STORAGE_KEYS.CACHED_AUTH);
     const expiry = localStorage.getItem(STORAGE_KEYS.TOKEN_EXPIRY);
@@ -292,23 +198,29 @@ export function checkSSORestoration(): AuthUser | null {
       const expiryTime = parseInt(expiry, 10);
       if (Date.now() < expiryTime) {
         const cachedUser = JSON.parse(rawCache) as AuthUser;
-        if (isBuiltinAdmin(cachedUser?.email)) {
-          return { ...cachedUser, role: 'superadmin', isWhitelisted: true, status: 'active' };
+        if (cachedUser && typeof cachedUser.email === 'string' && isBuiltinAdmin(cachedUser.email)) {
+          return { ...cachedUser, role: 'superadmin', isWhitelisted: true };
         }
-        if (isApprovedAdmin(cachedUser)) {
+        const hasAllowedRole =
+          cachedUser?.role === 'admin' || cachedUser?.role === 'superadmin';
+        if (
+          cachedUser &&
+          typeof cachedUser.email === 'string' &&
+          cachedUser.email.trim().length > 0 &&
+          cachedUser.isWhitelisted === true &&
+          hasAllowedRole
+        ) {
           return cachedUser;
         }
-        // Invalid or unapproved cached entry -> purge immediately
-        localStorage.removeItem(STORAGE_KEYS.CACHED_AUTH);
-        localStorage.removeItem(STORAGE_KEYS.TOKEN_EXPIRY);
+        // Purge stale/unapproved or malformed cached session immediately
+        clearAuthSession();
       } else {
         localStorage.removeItem(STORAGE_KEYS.CACHED_AUTH);
         localStorage.removeItem(STORAGE_KEYS.TOKEN_EXPIRY);
       }
     }
   } catch {
-    localStorage.removeItem(STORAGE_KEYS.CACHED_AUTH);
-    localStorage.removeItem(STORAGE_KEYS.TOKEN_EXPIRY);
+    // Ignore JSON parse errors
   }
 
   // 3. Check cross-domain cookies (shared across commute, devicecare, ttime, croom, ipass, dibeot on srider.kr)
@@ -322,7 +234,6 @@ export function checkSSORestoration(): AuthUser | null {
       displayName: isAverver ? '슈퍼관리자 (averver100)' : '에듀테크 총괄관리자 (상일미디어고)',
       role: 'superadmin',
       isWhitelisted: true,
-      status: 'active',
       department: '교육정보부 총괄',
     };
     saveAuthSession(superAdminUser);
@@ -333,10 +244,6 @@ export function checkSSORestoration(): AuthUser | null {
 }
 
 export function saveAuthSession(user: AuthUser) {
-  if (!isApprovedAdmin(user)) {
-    clearAuthSession();
-    return;
-  }
   try {
     // Cache for 7 days
     const expiry = Date.now() + 7 * 24 * 60 * 60 * 1000;
@@ -380,14 +287,9 @@ export async function verifyUserWhitelist(
 ): Promise<{
   isWhitelisted: boolean;
   role: 'superadmin' | 'admin' | 'guest';
-  status?: string;
   userData?: WhitelistUser;
-  reason?: 'not_found' | 'inactive' | 'error';
 }> {
   const normalizedEmail = email.trim().toLowerCase();
-  if (!normalizedEmail) {
-    return { isWhitelisted: false, role: 'guest', reason: 'not_found' };
-  }
 
   // Built-in Admins (averver100@gmail.com, edutech@sangilmedia.hs.kr) are permanently whitelisted!
   if (isBuiltinAdmin(normalizedEmail)) {
@@ -399,12 +301,10 @@ export async function verifyUserWhitelist(
     return {
       isWhitelisted: true,
       role: 'superadmin',
-      status: 'active',
       userData: {
         email: normalizedEmail,
         name: displayName,
         role: 'superadmin',
-        status: 'active',
         department: '교육정보부 총괄',
         createdAt: new Date().toISOString(),
         addedBy: '시스템 기본 지정',
@@ -412,63 +312,53 @@ export async function verifyUserWhitelist(
     };
   }
 
-  // Session cache fast-path (only when !forceRefresh AND entry is active & valid)
+  // Session cache fast-path (avoids redundant whitelist getDoc on background auth restoration)
   if (!forceRefresh) {
     const cached = getCachedWhitelistVerification(normalizedEmail);
-    if (
-      cached &&
-      cached.isWhitelisted &&
-      (cached.role === 'superadmin' || cached.role === 'admin') &&
-      isWhitelistEntryActive(cached.userData || { role: cached.role })
-    ) {
+    const hasAllowedCachedRole =
+      cached?.role === 'admin' || cached?.role === 'superadmin';
+    if (cached && cached.isWhitelisted === true && hasAllowedCachedRole) {
       return {
-        isWhitelisted: true,
+        isWhitelisted: cached.isWhitelisted,
         role: cached.role,
-        status: cached.userData?.status || 'active',
         userData: cached.userData,
       };
     }
   }
 
   try {
-    // Single one-shot getDoc check in Firestore whitelist collection
+    // Check in Firestore whitelist collection
     const docId = normalizedEmail.replace(/[^a-zA-Z0-9]/g, '_');
     const docRef = doc(db, 'whitelist', docId);
     const docSnap = await getDoc(docRef);
 
     if (docSnap.exists()) {
       const data = docSnap.data() as WhitelistUser & {
-        active?: boolean;
+        disabled?: boolean;
+        status?: string;
         isActive?: boolean;
       };
+      const normalizedStatus =
+        typeof data.status === 'string' ? data.status.trim().toLowerCase() : '';
+      const isSuspendedOrDisabled =
+        data.disabled === true ||
+        data.isActive === false ||
+        normalizedStatus === 'suspended' ||
+        normalizedStatus === 'inactive';
+      const hasAllowedRole = data.role === 'admin' || data.role === 'superadmin';
 
-      // Reject suspended, deleted, inactive, or unregistered-role whitelist entries
-      if (!isWhitelistEntryActive(data)) {
+      if (isSuspendedOrDisabled || !hasAllowedRole) {
         invalidateWhitelistVerificationCache(normalizedEmail);
         return {
           isWhitelisted: false,
           role: 'guest',
-          status: data.status || 'suspended',
-          reason: 'inactive',
         };
       }
 
-      const normalizedRole = (
-        data.role === 'superadmin' ? 'superadmin' : 'admin'
-      ) as 'superadmin' | 'admin';
-
-      const activeUserData: WhitelistUser = {
-        ...data,
-        email: (data.email || normalizedEmail).trim().toLowerCase(),
-        role: normalizedRole,
-        status: data.status || 'active',
-      };
-
       const result = {
         isWhitelisted: true,
-        role: normalizedRole,
-        status: activeUserData.status,
-        userData: activeUserData,
+        role: data.role as 'superadmin' | 'admin',
+        userData: data,
       };
       saveCachedWhitelistVerification(normalizedEmail, result);
       return result;
@@ -478,15 +368,12 @@ export async function verifyUserWhitelist(
     return {
       isWhitelisted: false,
       role: 'guest',
-      reason: 'not_found',
     };
   } catch (error) {
     console.error('Whitelist verification error:', error);
-    invalidateWhitelistVerificationCache(normalizedEmail);
     return {
       isWhitelisted: false,
       role: 'guest',
-      reason: 'error',
     };
   }
 }
@@ -595,7 +482,6 @@ export async function ensureBuiltinAdminsInDb(): Promise<void> {
           email: admin.email,
           name: admin.name,
           role: admin.role,
-          status: 'active',
           department: admin.department,
           createdAt: new Date().toISOString(),
           addedBy: '시스템 초기화',
