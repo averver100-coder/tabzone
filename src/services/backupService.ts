@@ -42,20 +42,45 @@ export const BACKUP_INCLUDED_COLLECTIONS = [
 
 export const EXCLUDED_BACKUP_COLLECTIONS = ['audit_logs', 'auditLogs'] as const;
 
-export const AUTO_BACKUP_DEBOUNCE_MS = 60 * 60 * 1000; // 1 hour
+export const AUTO_BACKUP_DEBOUNCE_MS = 12 * 60 * 60 * 1000; // 12 hours
 export const MAX_AUTO_BACKUPS = 10;
 
 const LOCAL_DEVICES_KEY = 'tabzone_devices_cache';
+const LOCAL_DEVICES_TS_KEY = 'tabzone_devices_cache_ts';
 const LOCAL_RENTALS_KEY = 'tabzone_rentals_cache';
 const LOCAL_WHITELIST_KEY = 'tabzone_whitelist_cache';
+const LOCAL_WHITELIST_TS_KEY = 'tabzone_whitelist_cache_ts';
 const LOCAL_TEACHERS_KEY = 'tabzone_teachers_cache';
+const LOCAL_TEACHERS_TS_KEY = 'tabzone_teachers_cache_ts';
 const LOCAL_APPROVERS_KEY = 'tabzone_approvers_cache';
+const LOCAL_APPROVERS_TS_KEY = 'tabzone_approvers_cache_ts';
+const AUTO_BACKUP_INDEX_FALLBACK_KEY = 'tabzone_auto_backup_idx_fallback_v1';
 
 let isAutoBackupInFlight = false;
 let cachedBackups: BackupRecord[] | null = null;
 let backupsFetchInFlight: Promise<BackupRecord[]> | null = null;
-let usedAutoBackupIndexFallback = false;
+let usedAutoBackupIndexFallback = (() => {
+  try {
+    return (
+      typeof localStorage !== 'undefined' &&
+      localStorage.getItem(AUTO_BACKUP_INDEX_FALLBACK_KEY) === '1'
+    );
+  } catch {
+    return false;
+  }
+})();
 let lastAutoBackupTsMem: number | null = null;
+
+function markAutoBackupIndexFallback() {
+  usedAutoBackupIndexFallback = true;
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(AUTO_BACKUP_INDEX_FALLBACK_KEY, '1');
+    }
+  } catch {
+    // Ignore storage error
+  }
+}
 
 // Local-only in-memory subscribers (zero Firestore onSnapshot listeners)
 const backupListeners = new Set<(backups: BackupRecord[]) => void>();
@@ -260,6 +285,31 @@ async function collectCoreBackupPayload(
       const item = d.data() as Approver;
       if (item && item.id) approvers.push(item);
     });
+
+    // Hydrate 24h localStorage TTL caches when fetched during auto backup so kiosks skip re-reads next time
+    if (useLocalForAuto) {
+      const nowStr = String(Date.now());
+      try {
+        if (devicesSnap && devices.length > 0) {
+          writeLocalJson(LOCAL_DEVICES_KEY, devices);
+          localStorage.setItem(LOCAL_DEVICES_TS_KEY, nowStr);
+        }
+        if (whitelistSnap && whitelist.length > 0) {
+          writeLocalJson(LOCAL_WHITELIST_KEY, ensureBuiltinAdminsList(whitelist));
+          localStorage.setItem(LOCAL_WHITELIST_TS_KEY, nowStr);
+        }
+        if (teachersSnap && teachers.length > 0) {
+          writeLocalJson(LOCAL_TEACHERS_KEY, teachers);
+          localStorage.setItem(LOCAL_TEACHERS_TS_KEY, nowStr);
+        }
+        if (approversSnap && approvers.length > 0) {
+          writeLocalJson(LOCAL_APPROVERS_KEY, approvers);
+          localStorage.setItem(LOCAL_APPROVERS_TS_KEY, nowStr);
+        }
+      } catch {
+        // Ignore storage error
+      }
+    }
   } catch (err) {
     console.warn('Collecting backup payload from Firestore had a notice, merging local cache:', err);
   }
@@ -323,11 +373,11 @@ async function rotateAutoBackups(): Promise<number> {
     let autoDocs: Array<{ id: string; createdAt: string; backupType: BackupType }> = [];
 
     const runFallbackAutoQuery = async () => {
-      usedAutoBackupIndexFallback = true;
+      markAutoBackupIndexFallback();
       const fallbackQuery = query(
         collection(db, BACKUPS_COLLECTION),
         where('backupType', '==', 'auto'),
-        limit(30)
+        limit(15)
       );
       const snap = await getDocs(fallbackQuery);
       snap.forEach((docSnap) => {
@@ -502,11 +552,11 @@ export async function triggerAutoBackupIfNeeded(
     let latestAutoCreatedAt: string | null = null;
     try {
       const runFallbackLatest = async () => {
-        usedAutoBackupIndexFallback = true;
+        markAutoBackupIndexFallback();
         const fallbackQuery = query(
           collection(db, BACKUPS_COLLECTION),
           where('backupType', '==', 'auto'),
-          limit(30)
+          limit(10)
         );
         const snap = await getDocs(fallbackQuery);
         snap.forEach((docSnap) => {

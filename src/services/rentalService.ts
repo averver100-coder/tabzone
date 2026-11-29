@@ -45,8 +45,18 @@ let cachedActiveRentals: Rental[] | null = null;
 let cachedReturnedRentals: Rental[] | null = null;
 let returnedHistoryLoaded = false;
 let hasMoreReturnedDocs = true;
+const RETURNED_INDEX_FALLBACK_KEY = 'tabzone_returned_idx_fallback_v1';
 let lastReturnedDocCursor: QueryDocumentSnapshot<DocumentData> | null = null;
-let usedFallbackReturnedQuery = false;
+let usedFallbackReturnedQuery = (() => {
+  try {
+    return (
+      typeof localStorage !== 'undefined' &&
+      localStorage.getItem(RETURNED_INDEX_FALLBACK_KEY) === '1'
+    );
+  } catch {
+    return false;
+  }
+})();
 
 let cachedSummaryCounts: RentalSummaryCounts | null = null;
 let lastActiveRentalsSyncTs = 0;
@@ -277,6 +287,13 @@ async function queryReturnedRentalsPage(
 }> {
   const runFallbackQuery = async () => {
     usedFallbackReturnedQuery = true;
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(RETURNED_INDEX_FALLBACK_KEY, '1');
+      }
+    } catch {
+      // Ignore storage error
+    }
     const constraints = cursor
       ? [orderBy('createdAt', 'desc'), startAfter(cursor), limit(pageSize)]
       : [orderBy('createdAt', 'desc'), limit(pageSize)];

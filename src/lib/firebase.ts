@@ -1,6 +1,6 @@
 import { initializeApp } from 'firebase/app';
 import { getAuth, GoogleAuthProvider } from 'firebase/auth';
-import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
+import { getFirestore } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 
 const app = initializeApp(firebaseConfig);
@@ -67,33 +67,7 @@ export function handleFirestoreError(
   throw new Error(JSON.stringify(errInfo));
 }
 
-let connectionTestedInSession = false;
-
-// Validate connection on startup per Firebase Skill (once per session to avoid extra reads)
+// No-op lightweight check (avoids unnecessary initial getDocFromServer 1 Read on startup)
 export async function testFirestoreConnection(): Promise<boolean> {
-  if (connectionTestedInSession) return true;
-  try {
-    if (typeof sessionStorage !== 'undefined' && sessionStorage.getItem('tabzone_fb_conn_ok') === '1') {
-      connectionTestedInSession = true;
-      return true;
-    }
-  } catch {
-    // Ignore
-  }
-
-  connectionTestedInSession = true;
-  try {
-    await getDocFromServer(doc(db, 'test', 'connection'));
-    try {
-      sessionStorage.setItem('tabzone_fb_conn_ok', '1');
-    } catch {
-      // Ignore
-    }
-    return true;
-  } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.warn('Firebase client is offline or network restricted.');
-    }
-    return false;
-  }
+  return Boolean(db);
 }

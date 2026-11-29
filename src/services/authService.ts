@@ -25,6 +25,25 @@ export function isBuiltinAdmin(email?: string | null): boolean {
   return BUILTIN_ADMIN_EMAILS.some((admin) => admin.toLowerCase() === normalized);
 }
 
+export const UNAUTHORIZED_ADMIN_MESSAGE =
+  '승인된 관리자 권한이 필요합니다. 화이트리스트에 등록된 계정으로 로그인해 주세요.';
+
+export function isApprovedAdmin(user?: AuthUser | null): boolean {
+  return Boolean(
+    user &&
+      user.isWhitelisted === true &&
+      (user.role === 'admin' || user.role === 'superadmin')
+  );
+}
+
+export function isApprovedSuperAdmin(user?: AuthUser | null): boolean {
+  return Boolean(
+    user &&
+      user.isWhitelisted === true &&
+      user.role === 'superadmin'
+  );
+}
+
 const STORAGE_KEYS = {
   CACHED_AUTH: 'tabzone_cached_auth',
   SSO_SUPERADMIN: 'sso_superadmin_active',

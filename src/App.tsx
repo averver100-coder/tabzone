@@ -769,11 +769,12 @@ function AppContent() {
       if (isReturnedHistoryLoaded()) {
         tasks.push(fetchInitialReturnedRentals(RETURNED_HISTORY_PAGE_SIZE, true));
       }
+      // Preserve valid 24h localStorage TTL caches for static master data (0 extra reads when fresh)
       if (devicesLoadedRef.current) {
-        tasks.push(fetchDevices(true));
+        tasks.push(fetchDevices(false));
       }
       if (teachersApproversLoadedRef.current) {
-        tasks.push(fetchTeachers(true), fetchApprovers(true));
+        tasks.push(fetchTeachers(false), fetchApprovers(false));
       }
 
       const results = await Promise.all(tasks);
@@ -1493,6 +1494,7 @@ function AppContent() {
       <AuditLogModal
         isOpen={isAuthorizedAdmin && isAuditLogsModalOpen}
         onClose={() => setIsAuditLogsModalOpen(false)}
+        currentUser={isAuthorizedAdmin ? currentUser : null}
         auditLogs={auditLogs}
         isLoading={isLoadingAuditLogs}
         onRefresh={handleRefreshAuditLogs}
