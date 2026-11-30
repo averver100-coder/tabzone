@@ -29,6 +29,10 @@ export interface Rental {
   returnedAt: string | null; // 반납 일시
   returnApprover?: string | null; // 반납 승인자 (필수 선택/입력)
   returnNotes?: string | null; // 반납 확인 비고 (예: 1대 미반납, 파손 등 특수 상황 메모)
+  unreturnedQuantity?: number | null; // 부분 미반납 잔여 대수 (0 또는 null이면 전량 회수 완료)
+  partialReturnResolved?: boolean; // 부분 미반납 잔여 회수 완료 여부
+  partialReturnResolvedAt?: string | null; // 잔여 회수 완료 시각 (ISO String)
+  partialReturnResolvedBy?: string | null; // 잔여 회수 확인자
   createdByEmail: string;
   updatedByEmail?: string;
 }

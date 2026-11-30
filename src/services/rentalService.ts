@@ -118,12 +118,130 @@ function syncCombinedCacheToLocalStorage() {
   saveLocalRentals(combined);
 }
 
+const PARTIAL_RESOLVED_NOTE_REGEX = /(잔여\s*회수\s*완료|전량\s*회수\s*완료|미반납\s*회수\s*완료|잔여\s*반납\s*완료)/;
+
 /**
- * Returns currently cached rentals in memory (active + loaded returned) without any Firestore read
+ * Parse unreturned tablet count from returnNotes (e.g. "1대 미반납", "2대 미반납", "미반납 3대").
+ * Returns null if note mentions "미반납" without a specific tablet quantity (e.g. "S펜 분실/미반납").
+ */
+export function parseUnreturnedQuantityFromNotes(
+  notes?: string | null,
+  maxQuantity?: number
+): number | null {
+  if (!notes || !notes.trim()) return null;
+  const text = notes.trim();
+  const matchBefore = text.match(/(\d+)\s*대\s*미반납/);
+  const matchAfter = text.match(/미반납\s*[:(\-]?\s*(\d+)\s*대/);
+  const rawNum = matchBefore ? Number(matchBefore[1]) : matchAfter ? Number(matchAfter[1]) : NaN;
+  if (Number.isNaN(rawNum) || rawNum <= 0) return null;
+  if (typeof maxQuantity === 'number' && maxQuantity > 0) {
+    return Math.min(rawNum, maxQuantity);
+  }
+  return rawNum;
+}
+
+/**
+ * Determine whether a returned rental still has unresolved partial-unreturned items.
+ * Pure in-memory evaluation (0 Firestore reads).
+ */
+export function getPartialUnreturnedInfo(rental: Rental): {
+  isPartialUnreturned: boolean;
+  unreturnedCount: number | null;
+} {
+  if (!rental || rental.status !== '반납 완료') {
+    return { isPartialUnreturned: false, unreturnedCount: null };
+  }
+  if (rental.partialReturnResolved === true) {
+    return { isPartialUnreturned: false, unreturnedCount: null };
+  }
+  if (typeof rental.unreturnedQuantity === 'number') {
+    if (rental.unreturnedQuantity > 0) {
+      return {
+        isPartialUnreturned: true,
+        unreturnedCount: Math.min(
+          rental.unreturnedQuantity,
+          Math.max(1, Number(rental.quantity) || rental.unreturnedQuantity)
+        ),
+      };
+    }
+    if (rental.unreturnedQuantity === 0) {
+      return { isPartialUnreturned: false, unreturnedCount: null };
+    }
+  }
+
+  const notes = (rental.returnNotes || '').trim();
+  if (!notes || !notes.includes('미반납')) {
+    return { isPartialUnreturned: false, unreturnedCount: null };
+  }
+  if (PARTIAL_RESOLVED_NOTE_REGEX.test(notes)) {
+    return { isPartialUnreturned: false, unreturnedCount: null };
+  }
+
+  const parsedCount = parseUnreturnedQuantityFromNotes(notes, Number(rental.quantity) || undefined);
+  return {
+    isPartialUnreturned: true,
+    unreturnedCount: parsedCount,
+  };
+}
+
+export function isPartialUnreturnedRental(rental: Rental): boolean {
+  return getPartialUnreturnedInfo(rental).isPartialUnreturned;
+}
+
+export interface PartialUnreturnedSummary {
+  totalCount: number;
+  totalTablets: number;
+  cartACount: number;
+  cartATablets: number;
+  cartBCount: number;
+  cartBTablets: number;
+}
+
+export function getPartialUnreturnedSummary(rentals: Rental[]): PartialUnreturnedSummary {
+  let totalCount = 0;
+  let totalTablets = 0;
+  let cartACount = 0;
+  let cartATablets = 0;
+  let cartBCount = 0;
+  let cartBTablets = 0;
+
+  for (const rental of rentals) {
+    const info = getPartialUnreturnedInfo(rental);
+    if (!info.isPartialUnreturned) continue;
+    const tablets = info.unreturnedCount && info.unreturnedCount > 0 ? info.unreturnedCount : 0;
+    totalCount += 1;
+    totalTablets += tablets;
+
+    const isCart1 = rental.cartUsed === '보관함 1' || rental.cartUsed === 'A보관함';
+    if (isCart1) {
+      cartACount += 1;
+      cartATablets += tablets;
+    } else {
+      cartBCount += 1;
+      cartBTablets += tablets;
+    }
+  }
+
+  return {
+    totalCount,
+    totalTablets,
+    cartACount,
+    cartATablets,
+    cartBCount,
+    cartBTablets,
+  };
+}
+
+/**
+ * Returns currently cached rentals in memory (active + loaded returned + locally cached unresolved partial returns)
+ * without any Firestore read.
  */
 export function getCachedCombinedRentals(): Rental[] {
   const active = cachedActiveRentals ?? [];
-  const returned = cachedReturnedRentals ?? [];
+  const returned =
+    cachedReturnedRentals !== null
+      ? cachedReturnedRentals
+      : getLocalRentals().filter((r) => isPartialUnreturnedRental(r));
   return mergeRentalsById(active, returned);
 }
 
@@ -452,7 +570,7 @@ export async function fetchMoreReturnedRentals(
 }
 
 /**
- * Calculate available capacity for A and B storage units from local loaded active rentals
+ * Calculate available capacity for A and B storage units from local loaded active & partial-unreturned rentals
  */
 export function calculateCartCapacities(rentals: Rental[]): {
   cartA: CartCapacity;
@@ -460,14 +578,17 @@ export function calculateCartCapacities(rentals: Rental[]): {
   totalAvailable: number;
 } {
   const activeRentals = rentals.filter((r) => r.status === '대여 중');
+  const partialSummary = getPartialUnreturnedSummary(rentals);
 
-  const rentedA = activeRentals
-    .filter((r) => r.cartUsed === '보관함 1' || r.cartUsed === 'A보관함')
-    .reduce((sum, r) => sum + (Number(r.quantity) || 0), 0);
+  const rentedA =
+    activeRentals
+      .filter((r) => r.cartUsed === '보관함 1' || r.cartUsed === 'A보관함')
+      .reduce((sum, r) => sum + (Number(r.quantity) || 0), 0) + partialSummary.cartATablets;
 
-  const rentedB = activeRentals
-    .filter((r) => r.cartUsed === '보관함 2' || r.cartUsed === 'B보관함')
-    .reduce((sum, r) => sum + (Number(r.quantity) || 0), 0);
+  const rentedB =
+    activeRentals
+      .filter((r) => r.cartUsed === '보관함 2' || r.cartUsed === 'B보관함')
+      .reduce((sum, r) => sum + (Number(r.quantity) || 0), 0) + partialSummary.cartBTablets;
 
   const availableA = Math.max(0, CART_CAPACITY - rentedA);
   const availableB = Math.max(0, CART_CAPACITY - rentedB);
@@ -673,20 +794,39 @@ export async function returnRental(
   const returnApprover = (returnData?.returnApprover || rental.approver || '').trim();
   const returnNotes = (returnData?.returnNotes || '').trim() || null;
 
+  const hasUnreturnedInNotes =
+    Boolean(returnNotes) &&
+    returnNotes!.includes('미반납') &&
+    !PARTIAL_RESOLVED_NOTE_REGEX.test(returnNotes!);
+  const parsedUnreturnedQty = hasUnreturnedInNotes
+    ? parseUnreturnedQuantityFromNotes(returnNotes, Number(rental.quantity) || undefined)
+    : null;
+
   const updatedRental: Rental = {
     ...rental,
     status: '반납 완료',
     returnedAt,
     returnApprover,
     returnNotes,
+    ...(hasUnreturnedInNotes
+      ? {
+          unreturnedQuantity: parsedUnreturnedQty,
+          partialReturnResolved: false,
+        }
+      : {
+          unreturnedQuantity: 0,
+          partialReturnResolved: true,
+        }),
     updatedByEmail: operator.email,
   };
 
   // Move from active cache to returned cache immediately (zero Firestore re-read)
   cachedActiveRentals = (cachedActiveRentals ?? []).filter((r) => r.id !== rental.id);
+  const baseReturned =
+    cachedReturnedRentals ?? getLocalRentals().filter((r) => isPartialUnreturnedRental(r));
   cachedReturnedRentals = sortRentalsDesc([
     updatedRental,
-    ...(cachedReturnedRentals ?? []).filter((r) => r.id !== rental.id),
+    ...baseReturned.filter((r) => r.id !== rental.id),
   ]);
 
   if (cachedSummaryCounts) {
@@ -708,6 +848,8 @@ export async function returnRental(
       returnedAt,
       returnApprover,
       returnNotes,
+      unreturnedQuantity: hasUnreturnedInNotes ? parsedUnreturnedQty : 0,
+      partialReturnResolved: !hasUnreturnedInNotes,
       updatedByEmail: operator.email,
     });
   } catch (error) {
@@ -717,7 +859,7 @@ export async function returnRental(
   const memoText = returnNotes ? ` [비고: ${returnNotes}]` : '';
   await createAuditLog(
     operator,
-    '반납 완료',
+    hasUnreturnedInNotes ? '부분 반납 (미반납)' : '반납 완료',
     `${rental.teacherName} 선생님 (${rental.gradeClass}) ${rental.cartUsed} ${rental.quantity}대 반납 확인${memoText}`,
     `반납시각: ${new Date(returnedAt).toLocaleTimeString('ko-KR')}, 대여승인자: ${rental.approver}, 반납승인자: ${returnApprover}${
       returnNotes ? `, 특이사항: ${returnNotes}` : ''
@@ -727,6 +869,93 @@ export async function returnRental(
   triggerAutoBackupIfNeeded(
     operator,
     `태블릿 반납 완료 (${rental.teacherName} / ${rental.gradeClass})`
+  ).catch(() => {});
+
+  return updatedRental;
+}
+
+/**
+ * Mark remaining partial-unreturned items as fully recovered (1 write, 0 Firestore reads).
+ * Immediately updates in-memory caches, localStorage, and storage capacities.
+ */
+export async function completePartialReturn(
+  operator: { uid: string; email: string; displayName?: string },
+  rental: Rental
+): Promise<Rental> {
+  const docRef = doc(db, RENTALS_COLLECTION, rental.id);
+  const resolvedAt = new Date().toISOString();
+  const resolvedBy =
+    (operator.displayName || '').trim() ||
+    rental.returnApprover ||
+    rental.approver ||
+    operator.email;
+  const resolvedTimeLabel = formatTimeHHMM(resolvedAt);
+  const partialInfo = getPartialUnreturnedInfo(rental);
+
+  const existingNotes = (rental.returnNotes || '').trim();
+  const nextReturnNotes = existingNotes
+    ? PARTIAL_RESOLVED_NOTE_REGEX.test(existingNotes)
+      ? existingNotes
+      : `${existingNotes} → 잔여 회수 완료 (${resolvedTimeLabel})`
+    : `잔여 회수 완료 (${resolvedTimeLabel})`;
+
+  const updatedRental: Rental = {
+    ...rental,
+    status: '반납 완료',
+    returnedAt: rental.returnedAt || resolvedAt,
+    returnApprover: rental.returnApprover || resolvedBy,
+    returnNotes: nextReturnNotes,
+    unreturnedQuantity: 0,
+    partialReturnResolved: true,
+    partialReturnResolvedAt: resolvedAt,
+    partialReturnResolvedBy: resolvedBy,
+    updatedByEmail: operator.email,
+  };
+
+  // Update in-memory returned cache & localStorage immediately (0 Firestore reads)
+  if (cachedReturnedRentals !== null) {
+    cachedReturnedRentals = sortRentalsDesc([
+      updatedRental,
+      ...cachedReturnedRentals.filter((r) => r.id !== rental.id),
+    ]);
+    syncCombinedCacheToLocalStorage();
+  } else {
+    saveLocalRentals(mergeRentalsById([updatedRental], getLocalRentals()));
+  }
+
+  try {
+    await updateDoc(docRef, {
+      status: '반납 완료',
+      returnedAt: updatedRental.returnedAt,
+      returnApprover: updatedRental.returnApprover,
+      returnNotes: nextReturnNotes,
+      unreturnedQuantity: 0,
+      partialReturnResolved: true,
+      partialReturnResolvedAt: resolvedAt,
+      partialReturnResolvedBy: resolvedBy,
+      updatedByEmail: operator.email,
+    });
+  } catch (error) {
+    console.warn('Firestore completePartialReturn updateDoc notice, updated locally:', error);
+  }
+
+  const tabletDetail =
+    partialInfo.unreturnedCount && partialInfo.unreturnedCount > 0
+      ? `잔여 ${partialInfo.unreturnedCount}대 전량 회수`
+      : '미반납 잔여 건 회수 완료';
+
+  await createAuditLog(
+    operator,
+    '잔여 반납 완료',
+    `${rental.teacherName} 선생님 (${rental.gradeClass}) ${rental.cartUsed} ${tabletDetail}`,
+    `회수시각: ${new Date(resolvedAt).toLocaleTimeString('ko-KR')}, 확인자: ${resolvedBy}, 기존비고: ${
+      existingNotes || '-'
+    }, 처리자: ${operator.email}`
+  );
+
+  triggerAutoBackupIfNeeded(
+    operator,
+    `잔여 반납 완료 (${rental.teacherName} / ${rental.gradeClass})`
   ).catch(() => {});
 
   return updatedRental;
@@ -767,6 +996,16 @@ export async function updateRentalRecord(
     ? (updates.returnNotes || '').trim() || null
     : null;
 
+  const nextQty = Math.min(30, Math.max(1, Number(updates.quantity) || originalRental.quantity || 20));
+  const hasUnreturnedNote =
+    isReturned &&
+    Boolean(resolvedReturnNotes) &&
+    resolvedReturnNotes!.includes('미반납') &&
+    !PARTIAL_RESOLVED_NOTE_REGEX.test(resolvedReturnNotes!);
+  const parsedUnreturnedQty = hasUnreturnedNote
+    ? parseUnreturnedQuantityFromNotes(resolvedReturnNotes, nextQty)
+    : 0;
+
   const updatedRental: Rental = {
     ...originalRental,
     period: updates.period.trim(),
@@ -774,12 +1013,14 @@ export async function updateRentalRecord(
     teacherName: updates.teacherName.trim(),
     studentRep: updates.studentRep.trim(),
     cartUsed: updates.cartUsed,
-    quantity: Math.min(30, Math.max(1, Number(updates.quantity) || originalRental.quantity || 20)),
+    quantity: nextQty,
     approver: updates.approver.trim(),
     status: updates.status,
     returnedAt: resolvedReturnedAt,
     returnApprover: resolvedReturnApprover,
     returnNotes: resolvedReturnNotes,
+    unreturnedQuantity: isReturned ? parsedUnreturnedQty : null,
+    partialReturnResolved: isReturned ? !hasUnreturnedNote : false,
     updatedByEmail: operator.email,
   };
 

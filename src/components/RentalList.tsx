@@ -29,6 +29,10 @@ import {
   formatOverdueDuration,
   getRentalOverdueInfo,
 } from '../lib/periodSchedule';
+import {
+  getPartialUnreturnedInfo,
+  isPartialUnreturnedRental,
+} from '../services/rentalService';
 import { Approver, CartType, Rental } from '../types';
 import { ExtendRentalModal } from './ExtendRentalModal';
 import { ReturnConfirmModal } from './ReturnConfirmModal';
@@ -57,6 +61,8 @@ interface RentalListProps {
     returnData: { returnApprover: string; returnNotes: string }
   ) => Promise<void>;
   returningId: string | null;
+  onCompletePartialReturn?: (rental: Rental) => Promise<void>;
+  resolvingPartialId?: string | null;
   onExtend?: (
     rental: Rental,
     extensionData: { period: string; expectedReturnAt: string }
@@ -78,6 +84,8 @@ export const RentalList: React.FC<RentalListProps> = ({
 
   onReturn,
   returningId,
+  onCompletePartialReturn,
+  resolvingPartialId = null,
   onExtend,
   extendingId = null,
 }) => {
@@ -87,6 +95,7 @@ export const RentalList: React.FC<RentalListProps> = ({
   const [returnTargetRental, setReturnTargetRental] = useState<Rental | null>(null);
   const [extendTargetRental, setExtendTargetRental] = useState<Rental | null>(null);
   const [viewingSignatureRental, setViewingSignatureRental] = useState<Rental | null>(null);
+  const [confirmResolvePartialId, setConfirmResolvePartialId] = useState<string | null>(null);
   const [isWeeklyChartOpen, setIsWeeklyChartOpen] = useState(false);
   const [recentlyReturnedIds, setRecentlyReturnedIds] = useState<Set<string>>(new Set());
   const [expandedReturnIds, setExpandedReturnIds] = useState<Set<string>>(new Set());
@@ -137,6 +146,7 @@ export const RentalList: React.FC<RentalListProps> = ({
       setIsWeeklyChartOpen(false);
       setExtendTargetRental(null);
       setViewingSignatureRental(null);
+      setConfirmResolvePartialId(null);
     }
   }, [idleResetSignal]);
 
@@ -209,19 +219,25 @@ export const RentalList: React.FC<RentalListProps> = ({
     return true;
   });
 
+  // Helper: Active tab includes both active rentals AND unresolved partial-unreturned rentals
+  const isActiveOrPartial = (rental: Rental) =>
+    rental.status === '대여 중' || isPartialUnreturnedRental(rental);
+
   // Dynamic counts for tab badges based on current search query
-  const matchedActiveCount = queryMatchedRentals.filter((r) => r.status === '대여 중').length;
+  const matchedActiveCount = queryMatchedRentals.filter((r) => isActiveOrPartial(r)).length;
   const matchedReturnedCount = queryMatchedRentals.filter((r) => r.status === '반납 완료').length;
   const matchedTotalCount = queryMatchedRentals.length;
 
   // 2. Filter by active tab
   const filteredRentals = queryMatchedRentals.filter((rental) => {
-    if (activeTab === 'active' && rental.status !== '대여 중') return false;
+    if (activeTab === 'active' && !isActiveOrPartial(rental)) return false;
     if (activeTab === 'returned' && rental.status !== '반납 완료') return false;
     return true;
   });
 
-  const activeRentalsCount = rentals.filter((r) => r.status === '대여 중').length;
+  const strictActiveRentalsCount = rentals.filter((r) => r.status === '대여 중').length;
+  const partialUnreturnedCount = rentals.filter((r) => isPartialUnreturnedRental(r)).length;
+  const activeRentalsCount = strictActiveRentalsCount + partialUnreturnedCount;
   const loadedReturnedCount = rentals.filter((r) => r.status === '반납 완료').length;
   const returnedRentalsCount =
     summaryCounts && typeof summaryCounts.returnedCount === 'number'
@@ -229,8 +245,8 @@ export const RentalList: React.FC<RentalListProps> = ({
       : loadedReturnedCount;
   const totalRentalsCount =
     summaryCounts && typeof summaryCounts.totalCount === 'number'
-      ? Math.max(summaryCounts.totalCount, activeRentalsCount + returnedRentalsCount)
-      : activeRentalsCount + returnedRentalsCount;
+      ? Math.max(summaryCounts.totalCount, strictActiveRentalsCount + returnedRentalsCount)
+      : strictActiveRentalsCount + returnedRentalsCount;
 
   const formatCompactDateTime = (isoString?: string | null) => {
     if (!isoString) return '';
@@ -474,6 +490,8 @@ export const RentalList: React.FC<RentalListProps> = ({
           filteredRentals.slice(0, visibleCount).map((rental) => {
             const overdueInfo = getRentalOverdueInfo(rental, nowMs);
             const isOverdue = overdueInfo.isOverdue;
+            const partialInfo = getPartialUnreturnedInfo(rental);
+            const isPartialUnreturned = partialInfo.isPartialUnreturned;
             const hasSignature = isValidSvgSignaturePath(rental.studentSignature);
             const isCart1 = rental.cartUsed === '보관함 1' || rental.cartUsed === 'A보관함';
             const cartDisplay = isCart1 ? '보관함 1' : '보관함 2';
@@ -485,20 +503,25 @@ export const RentalList: React.FC<RentalListProps> = ({
             // Check if return notes indicate missing device or alert
             const hasReturnNotes = Boolean(rental.returnNotes && rental.returnNotes.trim());
             const isNotesWarning =
-              hasReturnNotes &&
-              (rental.returnNotes!.includes('미반납') ||
-                rental.returnNotes!.includes('분실') ||
-                rental.returnNotes!.includes('파손') ||
-                rental.returnNotes!.includes('불량'));
+              isPartialUnreturned ||
+              (hasReturnNotes &&
+                (rental.returnNotes!.includes('미반납') ||
+                  rental.returnNotes!.includes('분실') ||
+                  rental.returnNotes!.includes('파손') ||
+                  rental.returnNotes!.includes('불량')));
 
             const isRecentlyReturned = recentlyReturnedIds.has(rental.id);
             const isReturnExpanded = expandedReturnIds.has(rental.id);
+            const isConfirmingPartial = confirmResolvePartialId === rental.id;
+            const isResolvingPartial = resolvingPartialId === rental.id;
 
             return (
               <div
                 key={rental.id}
                 className={`p-2 sm:p-2.5 transition-all duration-300 flex flex-col gap-2 ${
-                  isRecentlyReturned
+                  isPartialUnreturned
+                    ? 'bg-gradient-to-r from-orange-50/95 via-rose-50/50 to-white border-l-4 border-orange-500 hover:bg-orange-50 text-slate-800'
+                    : isRecentlyReturned
                     ? 'bg-gradient-to-r from-emerald-100/90 via-emerald-50/90 to-white border-l-4 border-emerald-500 shadow-md ring-2 ring-emerald-400/80 animate-return-success'
                     : isOverdue
                     ? 'bg-gradient-to-r from-rose-50/90 via-rose-50/40 to-white border-l-4 border-rose-500 hover:bg-rose-50'
@@ -523,10 +546,19 @@ export const RentalList: React.FC<RentalListProps> = ({
                       >
                         {cartNum}
                       </div>
-                      {rental.status === '반납 완료' && (
-                        <div className="absolute -bottom-1 -right-1 w-4 h-4 rounded-full bg-emerald-600 text-white flex items-center justify-center ring-1.5 ring-white shadow-2xs">
-                          <Check className="w-2.5 h-2.5 stroke-[3]" />
+                      {isPartialUnreturned ? (
+                        <div
+                          className="absolute -bottom-1 -right-1 w-4 h-4 rounded-full bg-orange-600 text-white flex items-center justify-center ring-1.5 ring-white shadow-2xs"
+                          title="부분 미반납 확인 필요"
+                        >
+                          <AlertTriangle className="w-2.5 h-2.5 stroke-[2.8]" />
                         </div>
+                      ) : (
+                        rental.status === '반납 완료' && (
+                          <div className="absolute -bottom-1 -right-1 w-4 h-4 rounded-full bg-emerald-600 text-white flex items-center justify-center ring-1.5 ring-white shadow-2xs">
+                            <Check className="w-2.5 h-2.5 stroke-[3]" />
+                          </div>
+                        )
                       )}
                     </div>
 
@@ -582,10 +614,17 @@ export const RentalList: React.FC<RentalListProps> = ({
                           </span>
                         )}
                         {rental.status === '반납 완료' && returnedFormatted && (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50/90 text-emerald-800 border border-emerald-200 font-bold shadow-2xs">
-                            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                            <span>반납완료 · {returnedFormatted}</span>
-                          </span>
+                          isPartialUnreturned ? (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-orange-100/95 text-orange-900 border border-orange-300 font-bold shadow-2xs">
+                              <AlertTriangle className="w-3.5 h-3.5 text-orange-600 shrink-0" />
+                              <span>부분반납 · {returnedFormatted}</span>
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50/90 text-emerald-800 border border-emerald-200 font-bold shadow-2xs">
+                              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                              <span>반납완료 · {returnedFormatted}</span>
+                            </span>
+                          )
                         )}
                       </div>
 
@@ -618,12 +657,16 @@ export const RentalList: React.FC<RentalListProps> = ({
                       {hasReturnNotes && (
                         <span
                           className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md text-xs font-bold border whitespace-nowrap ${
-                            isNotesWarning
+                            isPartialUnreturned
+                              ? 'bg-orange-100 text-orange-950 border-orange-300 shadow-2xs'
+                              : isNotesWarning
                               ? 'bg-amber-100 text-amber-950 border-amber-300'
                               : 'bg-slate-100 text-slate-800 border-slate-200'
                           }`}
                         >
-                          {isNotesWarning ? (
+                          {isPartialUnreturned ? (
+                            <AlertTriangle className="w-3.5 h-3.5 text-orange-600 shrink-0" />
+                          ) : isNotesWarning ? (
                             <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
                           ) : (
                             <FileText className="w-3.5 h-3.5 text-slate-500 shrink-0" />
@@ -690,6 +733,92 @@ export const RentalList: React.FC<RentalListProps> = ({
                           )}
                         </button>
                       </>
+                    ) : isPartialUnreturned ? (
+                      <div className="flex items-center flex-wrap justify-end gap-1.5">
+                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-gradient-to-r from-orange-600 to-rose-600 text-white text-xs font-black shadow-2xs">
+                          <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                          <span>
+                            부분 미반납
+                            {partialInfo.unreturnedCount && partialInfo.unreturnedCount > 0
+                              ? ` (잔여 ${partialInfo.unreturnedCount}대)`
+                              : ''}
+                          </span>
+                        </span>
+
+                        <button
+                          type="button"
+                          onClick={() => toggleReturnDetails(rental.id)}
+                          aria-expanded={isReturnExpanded}
+                          className={`h-8 px-2 rounded-lg border text-xs font-bold flex items-center gap-1 transition-all active:scale-95 cursor-pointer select-none ${
+                            isReturnExpanded
+                              ? 'bg-orange-100 text-orange-950 border-orange-400 shadow-2xs'
+                              : 'bg-orange-50/80 hover:bg-orange-100 text-orange-900 border-orange-200 shadow-2xs'
+                          }`}
+                        >
+                          <span>상세</span>
+                          <ChevronDown
+                            className={`w-3.5 h-3.5 text-orange-700 transition-transform duration-300 ${
+                              isReturnExpanded ? 'rotate-180' : ''
+                            }`}
+                          />
+                        </button>
+
+                        {onCompletePartialReturn && (
+                          isConfirmingPartial ? (
+                            <div className="inline-flex items-center gap-1">
+                              <button
+                                type="button"
+                                disabled={isResolvingPartial}
+                                onClick={async () => {
+                                  await onCompletePartialReturn(rental);
+                                  setConfirmResolvePartialId(null);
+                                }}
+                                className="h-8.5 sm:h-9 px-3 rounded-xl bg-rose-600 hover:bg-rose-700 active:scale-95 disabled:bg-slate-300 text-white text-xs font-black shadow-xs flex items-center gap-1 transition cursor-pointer"
+                              >
+                                {isResolvingPartial ? (
+                                  <>
+                                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                    <span>처리 중...</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <CheckCircle2 className="w-3.5 h-3.5 stroke-[2.5]" />
+                                    <span>전량 회수 확정</span>
+                                  </>
+                                )}
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isResolvingPartial}
+                                onClick={() => setConfirmResolvePartialId(null)}
+                                className="h-8.5 sm:h-9 px-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 text-xs font-bold transition cursor-pointer"
+                              >
+                                취소
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={isResolvingPartial}
+                              onClick={() => setConfirmResolvePartialId(rental.id)}
+                              className="h-8.5 sm:h-9 px-3 sm:px-3.5 rounded-xl bg-orange-600 hover:bg-orange-500 active:scale-95 disabled:bg-slate-300 text-white text-xs font-black shadow-xs shadow-orange-600/25 flex items-center gap-1.5 transition cursor-pointer"
+                              title="남은 미반납 태블릿 회수 확인 후 전량 반납 완료 처리"
+                            >
+                              {isResolvingPartial ? (
+                                <>
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                  <span>처리 중...</span>
+                                </>
+                              ) : (
+                                <>
+                                  <CheckCircle2 className="w-3.5 h-3.5 stroke-[2.5]" />
+                                  <span>잔여 반납 완료</span>
+                                </>
+                              )}
+                            </button>
+                          )
+                        )}
+                      </div>
                     ) : (
                       <>
                         <button

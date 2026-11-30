@@ -67,6 +67,7 @@ import {
 } from './services/authService';
 import {
   calculateCartCapacities,
+  completePartialReturn,
   createRental,
   deleteRentalRecord,
   extendRental,
@@ -78,7 +79,9 @@ import {
   getHasMoreReturnedRentals,
   getLastActiveRentalsSyncTs,
   getLocalRentals,
+  getPartialUnreturnedSummary,
   getRecommendedCart,
+  isPartialUnreturnedRental,
   isReturnedHistoryLoaded,
   RentalSummaryCounts,
   RentalUpdateInput,
@@ -184,7 +187,7 @@ function AppContent() {
   // App Business State (initialized from localStorage cache; synced via one-shot getDocs)
   const [devices, setDevices] = useState<TabletDevice[]>(() => getLocalDevices());
   const [rentals, setRentals] = useState<Rental[]>(() =>
-    getLocalRentals().filter((r) => r.status === '대여 중')
+    getLocalRentals().filter((r) => r.status === '대여 중' || isPartialUnreturnedRental(r))
   );
   const [rentalSummaryCounts, setRentalSummaryCounts] = useState<RentalSummaryCounts>(() => {
     const local = getLocalRentals();
@@ -223,6 +226,8 @@ function AppContent() {
   const [isLoginModalOpen, setIsLoginModalOpen] = useState(false);
   const [isSubmittingRental, setIsSubmittingRental] = useState(false);
   const [returningId, setReturningId] = useState<string | null>(null);
+  const [resolvingPartialId, setResolvingPartialId] = useState<string | null>(null);
+  const resolvingPartialLockRef = useRef<string | null>(null);
   const [extendingId, setExtendingId] = useState<string | null>(null);
   const extendingLockRef = useRef<string | null>(null);
   const [actionNotice, setActionNotice] = useState<string | null>(null);
@@ -1116,6 +1121,41 @@ function AppContent() {
     }
   };
 
+  // Complete remaining recovery for partial-unreturned rental (1 write, 0 reads, concurrency-locked)
+  const handleCompletePartialReturn = async (rental: Rental) => {
+    if (resolvingPartialLockRef.current === rental.id) return;
+    resolvingPartialLockRef.current = rental.id;
+    setResolvingPartialId(rental.id);
+    try {
+      const operator = currentUser
+        ? {
+            uid: currentUser.uid,
+            email: currentUser.email,
+            displayName: currentUser.displayName,
+          }
+        : {
+            uid: 'kiosk-partial-return',
+            email: 'return@tab.srider.kr',
+            displayName: rental.returnApprover || rental.approver,
+          };
+
+      const resolvedRecord = await completePartialReturn(operator, rental);
+      setRentals((prev) =>
+        prev.map((r) => (r.id === rental.id ? resolvedRecord : r))
+      );
+      playReturnSuccessSound();
+      showToast(
+        `✅ ${rental.teacherName} (${rental.gradeClass}) ${rental.cartUsed} 잔여 미반납 태블릿 회수가 완료되었습니다.`
+      );
+    } catch (err: any) {
+      console.error('Complete partial return error:', err);
+      showToast('❌ 잔여 반납 완료 처리 중 오류가 발생했습니다.');
+    } finally {
+      resolvingPartialLockRef.current = null;
+      setResolvingPartialId(null);
+    }
+  };
+
   // Admin & Superadmin: Update rental or return details in Master Management
   const handleUpdateRental = async (
     originalRental: Rental,
@@ -1254,8 +1294,9 @@ function AppContent() {
     showToast(`대여 승인자 [${name}]님이 목록에서 삭제되었습니다.`);
   };
 
-  // Compute storage capacities and recommended alternating cart
+  // Compute storage capacities, partial-unreturned summary, and recommended alternating cart (0 Firestore reads)
   const { cartA, cartB, totalAvailable } = calculateCartCapacities(rentals);
+  const partialSummary = getPartialUnreturnedSummary(rentals);
   const recommendedCart = getRecommendedCart(rentals);
   const activeRentals = rentals.filter((r) => r.status === '대여 중');
 
@@ -1330,6 +1371,12 @@ function AppContent() {
           totalAvailable={totalAvailable}
           recommendedCart={recommendedCart}
           activeRentalsCount={activeRentals.length}
+          partialUnreturnedCount={partialSummary.totalCount}
+          partialUnreturnedTablets={partialSummary.totalTablets}
+          cartAPartialCount={partialSummary.cartACount}
+          cartAPartialTablets={partialSummary.cartATablets}
+          cartBPartialCount={partialSummary.cartBCount}
+          cartBPartialTablets={partialSummary.cartBTablets}
           onOpenRentalModal={handleOpenRentalModal}
         />
 
@@ -1347,6 +1394,8 @@ function AppContent() {
           idleResetSignal={idleResetSignal}
           onReturn={handleReturnRental}
           returningId={returningId}
+          onCompletePartialReturn={handleCompletePartialReturn}
+          resolvingPartialId={resolvingPartialId}
           onExtend={handleExtendRental}
           extendingId={extendingId}
         />

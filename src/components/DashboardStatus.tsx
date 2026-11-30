@@ -18,6 +18,12 @@ interface DashboardStatusProps {
   totalAvailable: number;
   recommendedCart: CartType;
   activeRentalsCount: number;
+  partialUnreturnedCount?: number;
+  partialUnreturnedTablets?: number;
+  cartAPartialCount?: number;
+  cartAPartialTablets?: number;
+  cartBPartialCount?: number;
+  cartBPartialTablets?: number;
   onOpenRentalModal: () => void;
 }
 
@@ -27,6 +33,12 @@ export const DashboardStatus: React.FC<DashboardStatusProps> = ({
   totalAvailable,
   recommendedCart,
   activeRentalsCount,
+  partialUnreturnedCount = 0,
+  partialUnreturnedTablets = 0,
+  cartAPartialCount = 0,
+  cartAPartialTablets = 0,
+  cartBPartialCount = 0,
+  cartBPartialTablets = 0,
   onOpenRentalModal,
 }) => {
   const percentA = Math.round((cartA.available / cartA.total) * 100);
@@ -151,9 +163,24 @@ export const DashboardStatus: React.FC<DashboardStatusProps> = ({
 
           {/* Progress Visual Bar */}
           <div className="mt-1 space-y-0.5">
-            <div className="flex justify-between text-[11px] font-bold text-slate-600">
-              <span>보관 잔여율</span>
-              <span className="font-extrabold text-slate-800">{percentA}% ({cartA.rented}대 대여)</span>
+            <div className="flex justify-between items-center gap-1 text-[11px] font-bold text-slate-600">
+              <span className="inline-flex items-center gap-1 min-w-0">
+                <span>보관 잔여율</span>
+                {cartAPartialCount > 0 && (
+                  <span
+                    className="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded bg-orange-100 text-orange-800 border border-orange-300 text-[10px] font-black whitespace-nowrap"
+                    title={`보관함 1 부분 미반납 ${cartAPartialCount}건${
+                      cartAPartialTablets > 0 ? ` (${cartAPartialTablets}대)` : ''
+                    }`}
+                  >
+                    <AlertTriangle className="w-2.5 h-2.5 text-orange-600 shrink-0" />
+                    <span>
+                      미반납 {cartAPartialTablets > 0 ? `${cartAPartialTablets}대` : `${cartAPartialCount}건`}
+                    </span>
+                  </span>
+                )}
+              </span>
+              <span className="font-extrabold text-slate-800 whitespace-nowrap">{percentA}% ({cartA.rented}대 대여)</span>
             </div>
             <div className="w-full h-1.5 bg-slate-100 rounded-full overflow-hidden p-0.2 border border-slate-200/80 shadow-inner">
               <div
@@ -221,9 +248,24 @@ export const DashboardStatus: React.FC<DashboardStatusProps> = ({
 
           {/* Progress Visual Bar */}
           <div className="mt-1 space-y-0.5">
-            <div className="flex justify-between text-[11px] font-bold text-slate-600">
-              <span>보관 잔여율</span>
-              <span className="font-extrabold text-slate-800">{percentB}% ({cartB.rented}대 대여)</span>
+            <div className="flex justify-between items-center gap-1 text-[11px] font-bold text-slate-600">
+              <span className="inline-flex items-center gap-1 min-w-0">
+                <span>보관 잔여율</span>
+                {cartBPartialCount > 0 && (
+                  <span
+                    className="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded bg-orange-100 text-orange-800 border border-orange-300 text-[10px] font-black whitespace-nowrap"
+                    title={`보관함 2 부분 미반납 ${cartBPartialCount}건${
+                      cartBPartialTablets > 0 ? ` (${cartBPartialTablets}대)` : ''
+                    }`}
+                  >
+                    <AlertTriangle className="w-2.5 h-2.5 text-orange-600 shrink-0" />
+                    <span>
+                      미반납 {cartBPartialTablets > 0 ? `${cartBPartialTablets}대` : `${cartBPartialCount}건`}
+                    </span>
+                  </span>
+                )}
+              </span>
+              <span className="font-extrabold text-slate-800 whitespace-nowrap">{percentB}% ({cartB.rented}대 대여)</span>
             </div>
             <div className="w-full h-1.5 bg-slate-100 rounded-full overflow-hidden p-0.2 border border-slate-200/80 shadow-inner">
               <div
@@ -269,9 +311,27 @@ export const DashboardStatus: React.FC<DashboardStatusProps> = ({
               </div>
             </div>
 
-            <div className="mt-0.5 flex items-baseline gap-1.5 leading-tight">
-              <span className="text-lg sm:text-xl font-black text-white">{totalAvailable}</span>
-              <span className="text-slate-300 text-xs font-semibold">/ 60대 즉시 가능</span>
+            <div className="mt-0.5 flex items-baseline justify-between gap-1.5 leading-tight flex-wrap">
+              <div className="flex items-baseline gap-1.5">
+                <span className="text-lg sm:text-xl font-black text-white">{totalAvailable}</span>
+                <span className="text-slate-300 text-xs font-semibold">/ 60대 즉시 가능</span>
+              </div>
+              {partialUnreturnedCount > 0 && (
+                <span
+                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-orange-500/20 border border-orange-400/50 text-orange-300 text-[10px] font-black whitespace-nowrap"
+                  title={
+                    partialUnreturnedTablets > 0
+                      ? `부분 미반납 ${partialUnreturnedCount}건 (잔여 ${partialUnreturnedTablets}대 미회수)`
+                      : `부분 미반납 ${partialUnreturnedCount}건 확인 필요`
+                  }
+                >
+                  <AlertTriangle className="w-2.5 h-2.5 text-orange-400 shrink-0" />
+                  <span>
+                    부분 미반납 {partialUnreturnedCount}건
+                    {partialUnreturnedTablets > 0 ? ` (${partialUnreturnedTablets}대)` : ''}
+                  </span>
+                </span>
+              )}
             </div>
 
             <div className="mt-1 grid grid-cols-2 gap-1.5 text-xs">
