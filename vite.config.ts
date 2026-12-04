@@ -16,24 +16,15 @@ interface VersionInfo {
   sourceHash: string;
 }
 
-function getKstDateString(): string {
+function getKstDateTimeString(): string {
   const now = new Date();
   const kstDate = new Date(now.getTime() + 9 * 60 * 60 * 1000);
-  const kstYear = kstDate.getUTCFullYear();
-  const kstMonth = String(kstDate.getUTCMonth() + 1).padStart(2, '0');
-  const kstDay = String(kstDate.getUTCDate()).padStart(2, '0');
-  return `${kstYear}.${kstMonth}.${kstDay}`;
-}
-
-function parseStoredVersion(rawVersion?: string | null): { date: string; patch: number; hasPatch: boolean } | null {
-  if (!rawVersion || typeof rawVersion !== 'string') return null;
-  const match = rawVersion.trim().match(/^V?(\d{4}\.\d{2}\.\d{2})(?:\.(\d+))?$/);
-  if (!match) return null;
-  return {
-    date: match[1],
-    patch: match[2] ? parseInt(match[2], 10) : 0,
-    hasPatch: Boolean(match[2]),
-  };
+  const year = kstDate.getUTCFullYear();
+  const month = String(kstDate.getUTCMonth() + 1).padStart(2, '0');
+  const day = String(kstDate.getUTCDate()).padStart(2, '0');
+  const hours = String(kstDate.getUTCHours()).padStart(2, '0');
+  const minutes = String(kstDate.getUTCMinutes()).padStart(2, '0');
+  return `${year}.${month}.${day}.${hours}${minutes}`;
 }
 
 function collectFilesRecursively(dir: string, out: string[] = []): string[] {
@@ -75,59 +66,16 @@ function resolveVersionInfo(command: 'build' | 'serve'): VersionInfo {
   }
 
   const root = typeof __dirname !== 'undefined' ? __dirname : process.cwd();
-  const vPath = path.resolve(root, 'public', 'version.json');
-  const todayKst = getKstDateString();
   const currentSourceHash = computeSourceHash(root);
-
-  let existing: { date: string; patch: number; hasPatch: boolean } | null = null;
-  let existingSourceHash: string | null = null;
-  try {
-    if (fs.existsSync(vPath)) {
-      const content = JSON.parse(fs.readFileSync(vPath, 'utf-8'));
-      existing = parseStoredVersion(content?.version);
-      existingSourceHash = typeof content?.sourceHash === 'string' ? content.sourceHash : null;
-    }
-  } catch (e) {
-    console.debug('Failed to read existing version.json:', e);
-  }
-
-  let buildDate = todayKst;
-  let nextPatch = 1;
-
-  if (command === 'build') {
-    if (existing && existing.date === todayKst && existing.hasPatch && existing.patch >= 1) {
-      // 오늘 날짜에 이미 명시적으로 기록된 버전이 있고,
-      // 이전 빌드 해시와 실제 소스 변경이 감지된 경우에만 +1 증가 (중복 증가 방지)
-      if (existingSourceHash && existingSourceHash !== currentSourceHash) {
-        nextPatch = existing.patch + 1;
-      } else {
-        nextPatch = existing.patch;
-      }
-    } else {
-      // 날짜가 바뀌어 오늘 처음 빌드하는 경우 무조건 01부터 시작
-      buildDate = todayKst;
-      nextPatch = 1;
-    }
-  } else {
-    // 개발 서버(serve) 기동 시에는 public/version.json의 버전을 임의로 덮어쓰거나 선차감(.01 소모)하지 않고 그대로 사용
-    if (existing && existing.hasPatch && existing.patch >= 1) {
-      buildDate = existing.date;
-      nextPatch = existing.patch;
-    } else {
-      buildDate = todayKst;
-      nextPatch = 1;
-    }
-  }
-
-  const patchStr = String(nextPatch).padStart(2, '0');
-  const version = `V${buildDate}.${patchStr}`;
+  const versionTag = getKstDateTimeString(); // e.g. 2026.12.05.0403
+  const version = `V${versionTag}`;
   const buildId = `tabzone-${version}`;
   const cacheName = `tabzone-cache-${version}`;
 
   cachedBuildVersionInfo = {
-    buildDate,
-    patchNum: nextPatch,
-    patchStr,
+    buildDate: versionTag.slice(0, 10),
+    patchNum: parseInt(versionTag.slice(11), 10),
+    patchStr: versionTag.slice(11),
     version,
     buildId,
     cacheName,

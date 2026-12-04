@@ -89,6 +89,7 @@ import {
   returnRental,
   setCachedRentalsFromRestore,
   updateRentalRecord,
+  uniqueRentals,
 } from './services/rentalService';
 import { formatTimeHHMM } from './lib/periodSchedule';
 import {
@@ -187,7 +188,9 @@ function AppContent() {
   // App Business State (initialized from localStorage cache; synced via one-shot getDocs)
   const [devices, setDevices] = useState<TabletDevice[]>(() => getLocalDevices());
   const [rentals, setRentals] = useState<Rental[]>(() =>
-    getLocalRentals().filter((r) => r.status === '대여 중' || isPartialUnreturnedRental(r))
+    uniqueRentals(
+      getLocalRentals().filter((r) => r.status === '대여 중' || isPartialUnreturnedRental(r))
+    )
   );
   const [rentalSummaryCounts, setRentalSummaryCounts] = useState<RentalSummaryCounts>(() => {
     const local = getLocalRentals();

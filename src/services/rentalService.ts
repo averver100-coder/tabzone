@@ -78,15 +78,63 @@ function sortRentalsDesc(list: Rental[]): Rental[] {
   });
 }
 
+export function uniqueRentals(list: Rental[]): Rental[] {
+  const map = new Map<string, Rental>();
+  for (const r of list) {
+    if (r) {
+      const key =
+        r.id ||
+        `${(r.teacherName || '').trim()}_${r.createdAt}_${(r.gradeClass || '').trim()}_${(
+          r.period || ''
+        ).trim()}`;
+      map.set(key, r);
+    }
+  }
+  return sortRentalsDesc(Array.from(map.values()));
+}
+
 function mergeRentalsById(primary: Rental[], secondary: Rental[]): Rental[] {
   const map = new Map<string, Rental>();
   for (const r of secondary) {
-    if (r && r.id) map.set(r.id, r);
+    if (r) {
+      const key =
+        r.id ||
+        `${(r.teacherName || '').trim()}_${r.createdAt}_${(r.gradeClass || '').trim()}_${(
+          r.period || ''
+        ).trim()}`;
+      map.set(key, r);
+    }
   }
   for (const r of primary) {
-    if (r && r.id) map.set(r.id, r);
+    if (r) {
+      const key =
+        r.id ||
+        `${(r.teacherName || '').trim()}_${r.createdAt}_${(r.gradeClass || '').trim()}_${(
+          r.period || ''
+        ).trim()}`;
+      map.set(key, r);
+    }
   }
   return sortRentalsDesc(Array.from(map.values()));
+}
+
+export function isStrictActiveRental(rental: Rental): boolean {
+  return Boolean(
+    rental &&
+      rental.status === '대여 중' &&
+      (!rental.returnedAt || rental.returnedAt === '') &&
+      (rental.teacherName || '').trim().length > 0
+  );
+}
+
+export function isExactTeacherMatch(rentalTeacher?: string | null, targetTeacher?: string | null): boolean {
+  if (!rentalTeacher || !targetTeacher) return false;
+  return rentalTeacher.trim().toLowerCase() === targetTeacher.trim().toLowerCase();
+}
+
+export function isActiveOrPartialRental(rental: Rental): boolean {
+  if (!rental) return false;
+  return isStrictActiveRental(rental) || isPartialUnreturnedRental(rental);
 }
 
 export function getLocalRentals(): Rental[] {

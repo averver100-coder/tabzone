@@ -40,6 +40,7 @@ import {
 } from 'recharts';
 import * as XLSX from 'xlsx';
 import { isApprovedSuperAdmin } from '../services/authService';
+import { isExactTeacherMatch, uniqueRentals } from '../services/rentalService';
 import { Approver, AuthUser, Rental, Teacher } from '../types';
 import { ScrollToTopButton } from './ScrollToTopButton';
 
@@ -157,7 +158,8 @@ export const AdminAnalyticsModal: React.FC<AdminAnalyticsModalProps> = ({
 
   // 2. Filter Rentals
   const filteredRentals = useMemo(() => {
-    return rentals.filter((r) => {
+    const deduplicated = uniqueRentals(rentals);
+    return deduplicated.filter((r) => {
       // Date filter
       if (r.createdAt) {
         const itemDate = new Date(r.createdAt);
@@ -165,9 +167,11 @@ export const AdminAnalyticsModal: React.FC<AdminAnalyticsModalProps> = ({
         if (filterEnd && itemDate > filterEnd) return false;
       }
 
-      // Teacher filter
-      if (selectedTeacher !== 'all' && r.teacherName !== selectedTeacher) {
-        return false;
+      // Teacher filter (strict exact match with trim)
+      if (selectedTeacher !== 'all') {
+        if (!isExactTeacherMatch(r.teacherName, selectedTeacher)) {
+          return false;
+        }
       }
 
       // Grade filter

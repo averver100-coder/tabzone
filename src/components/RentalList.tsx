@@ -32,6 +32,7 @@ import {
 import {
   getPartialUnreturnedInfo,
   isPartialUnreturnedRental,
+  uniqueRentals,
 } from '../services/rentalService';
 import { Approver, CartType, Rental } from '../types';
 import { ExtendRentalModal } from './ExtendRentalModal';
@@ -103,7 +104,9 @@ export const RentalList: React.FC<RentalListProps> = ({
   const returnHighlightTimersRef = useRef<Array<ReturnType<typeof setTimeout>>>([]);
   const listScrollRef = useRef<HTMLDivElement | null>(null);
 
-  const activeCountForClock = rentals.filter((r) => r.status === '대여 중').length;
+  const uniqueRentalsList = React.useMemo(() => uniqueRentals(rentals), [rentals]);
+
+  const activeCountForClock = uniqueRentalsList.filter((r) => r.status === '대여 중').length;
 
   // Local browser clock tick (every 60s, ONLY while active rentals exist — 0 Firestore/network calls)
   useEffect(() => {
@@ -194,7 +197,7 @@ export const RentalList: React.FC<RentalListProps> = ({
   }, [activeTab, filterCart, searchQuery]);
 
   // 1. Query-matched rentals (Cart + Search Query)
-  const queryMatchedRentals = rentals.filter((rental) => {
+  const queryMatchedRentals = uniqueRentalsList.filter((rental) => {
     // Cart filter
     if (filterCart !== 'ALL') {
       const isCart1 = rental.cartUsed === '보관함 1' || rental.cartUsed === 'A보관함';
@@ -221,7 +224,8 @@ export const RentalList: React.FC<RentalListProps> = ({
 
   // Helper: Active tab includes both active rentals AND unresolved partial-unreturned rentals
   const isActiveOrPartial = (rental: Rental) =>
-    rental.status === '대여 중' || isPartialUnreturnedRental(rental);
+    (rental.status === '대여 중' && (!rental.returnedAt || rental.returnedAt === '')) ||
+    isPartialUnreturnedRental(rental);
 
   // Dynamic counts for tab badges based on current search query
   const matchedActiveCount = queryMatchedRentals.filter((r) => isActiveOrPartial(r)).length;
@@ -235,10 +239,12 @@ export const RentalList: React.FC<RentalListProps> = ({
     return true;
   });
 
-  const strictActiveRentalsCount = rentals.filter((r) => r.status === '대여 중').length;
-  const partialUnreturnedCount = rentals.filter((r) => isPartialUnreturnedRental(r)).length;
+  const strictActiveRentalsCount = uniqueRentalsList.filter(
+    (r) => r.status === '대여 중' && (!r.returnedAt || r.returnedAt === '')
+  ).length;
+  const partialUnreturnedCount = uniqueRentalsList.filter((r) => isPartialUnreturnedRental(r)).length;
   const activeRentalsCount = strictActiveRentalsCount + partialUnreturnedCount;
-  const loadedReturnedCount = rentals.filter((r) => r.status === '반납 완료').length;
+  const loadedReturnedCount = uniqueRentalsList.filter((r) => r.status === '반납 완료').length;
   const returnedRentalsCount =
     summaryCounts && typeof summaryCounts.returnedCount === 'number'
       ? Math.max(summaryCounts.returnedCount, loadedReturnedCount)

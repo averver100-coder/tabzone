@@ -1,14 +1,14 @@
 /**
  * 앱 버전 및 빌드 날짜 관리 모듈
- * - 버전 형식: VYYYY.MM.DD.NN (예: V2026.11.13.01, V2026.11.13.02)
- * - vite.config.ts 빌드 시점에 KST 날짜와 증분 패치 번호가 자동으로 주입됩니다.
+ * - 버전 형식: VYYYY.MM.DD.HHmm (예: V2026.12.05.0403)
+ * - vite.config.ts 빌드 시점에 KST 기준 연.월.일.시분이 자동으로 주입됩니다.
  */
 
 export const VITE_APP_BUILD_DATE: string =
-  (import.meta.env.VITE_APP_BUILD_DATE as string) || '2026.11.28';
+  (import.meta.env.VITE_APP_BUILD_DATE as string) || '2026.12.05';
 
 export const VITE_APP_BUILD_PATCH: string =
-  (import.meta.env.VITE_APP_BUILD_PATCH as string) || '04';
+  (import.meta.env.VITE_APP_BUILD_PATCH as string) || '0403';
 
 export const APP_VERSION: string =
   (import.meta.env.VITE_APP_VERSION as string) ||
@@ -25,13 +25,27 @@ export interface ParsedVersion {
   month: number;
   day: number;
   patch: number;
+  hour?: number;
+  minute?: number;
 }
 
 /**
- * V2026.11.13.01 또는 V2026.11.13 형식의 버전 문자열을 숫자 튜플로 파싱
+ * V2026.12.05.0403 또는 V2026.12.05.01 형식의 버전 문자열을 파싱
  */
 export function parseAppVersion(version?: string | null): ParsedVersion | null {
   if (!version || typeof version !== 'string') return null;
+  const matchTime = version.trim().match(/^V?(\d{4})\.(\d{2})\.(\d{2})\.(\d{2})(\d{2})$/);
+  if (matchTime) {
+    return {
+      year: parseInt(matchTime[1], 10),
+      month: parseInt(matchTime[2], 10),
+      day: parseInt(matchTime[3], 10),
+      patch: parseInt(matchTime[4] + matchTime[5], 10),
+      hour: parseInt(matchTime[4], 10),
+      minute: parseInt(matchTime[5], 10),
+    };
+  }
+
   const match = version.trim().match(/^V?(\d{4})\.(\d{2})\.(\d{2})(?:\.(\d+))?$/);
   if (!match) return null;
 
@@ -61,6 +75,12 @@ export function compareAppVersions(a?: string | null, b?: string | null): number
   if (pa.year !== pb.year) return pa.year > pb.year ? 1 : -1;
   if (pa.month !== pb.month) return pa.month > pb.month ? 1 : -1;
   if (pa.day !== pb.day) return pa.day > pb.day ? 1 : -1;
+  if (pa.hour !== undefined && pb.hour !== undefined) {
+    if (pa.hour !== pb.hour) return pa.hour > pb.hour ? 1 : -1;
+    if (pa.minute !== undefined && pb.minute !== undefined && pa.minute !== pb.minute) {
+      return pa.minute > pb.minute ? 1 : -1;
+    }
+  }
   if (pa.patch !== pb.patch) return pa.patch > pb.patch ? 1 : -1;
   return 0;
 }
