@@ -57,12 +57,35 @@ service cloud.firestore {
             ));
     }
 
-    // Kiosk-only allowed rental transitions (return or consecutive-class extend on active rentals)
+    // Kiosk-only allowed rental transitions (return, partial return recovery, or consecutive-class extend)
     function isKioskRentalReturn() {
       return resource.data.status == '대여 중'
         && request.resource.data.status == '반납 완료'
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-          'status', 'returnedAt', 'returnApprover', 'returnNotes', 'updatedByEmail'
+          'status', 'returnedAt', 'returnApprover', 'returnNotes',
+          'unreturnedQuantity', 'partialReturnResolved', 'updatedByEmail'
+        ]);
+    }
+
+    function isKioskPartialReturnResolve() {
+      return resource.data.status in ['반납 완료', '대여 중']
+        && request.resource.data.status == '반납 완료'
+        && request.resource.data.partialReturnResolved == true
+        && request.resource.data.unreturnedQuantity == 0
+        && (!('returnNotes' in request.resource.data)
+            || request.resource.data.returnNotes == null
+            || (request.resource.data.returnNotes is string
+                && request.resource.data.returnNotes.size() <= 200))
+        && (!('partialReturnResolvedAt' in request.resource.data)
+            || (request.resource.data.partialReturnResolvedAt is string
+                && request.resource.data.partialReturnResolvedAt.size() <= 64))
+        && (!('partialReturnResolvedBy' in request.resource.data)
+            || (request.resource.data.partialReturnResolvedBy is string
+                && request.resource.data.partialReturnResolvedBy.size() <= 128))
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'status', 'returnedAt', 'returnApprover', 'returnNotes',
+          'unreturnedQuantity', 'partialReturnResolved',
+          'partialReturnResolvedAt', 'partialReturnResolvedBy', 'updatedByEmail'
         ]);
     }
 
@@ -74,7 +97,7 @@ service cloud.firestore {
         ]);
     }
 
-    // Rentals collection (Kiosk read/create/return/extend + Whitelisted Admin full edit/delete)
+    // Rentals collection (Kiosk read/create/return/partial-resolve/extend + Whitelisted Admin full edit/delete)
     match /rentals/{rentalId} {
       allow read: if true;
       allow create: if isValidId(rentalId)
@@ -87,8 +110,13 @@ service cloud.firestore {
           || (isWhitelistedAdmin() && request.resource.data.status in ['대여 중', '반납 완료'])
         );
       allow update: if isValidId(rentalId)
-        && (isWhitelistedAdmin() || isKioskRentalReturn() || isKioskRentalExtend());
-      allow delete: if isWhitelistedAdmin();
+        && (
+          isWhitelistedAdmin()
+          || isKioskRentalReturn()
+          || isKioskPartialReturnResolve()
+          || isKioskRentalExtend()
+        );
+      allow delete: if isWhitelistedAdmin() && isValidId(rentalId);
     }
 
     // Whitelist collection (Self-check get on sign-in; list/write/delete restricted to approved admins)
@@ -128,7 +156,18 @@ service cloud.firestore {
       allow read: if isWhitelistedAdmin();
       allow create: if isValidId(logId)
         && request.resource.data.userEmail is string
-        && request.resource.data.userEmail.size() <= 128;
+        && request.resource.data.userEmail.size() > 0
+        && request.resource.data.userEmail.size() <= 128
+        && request.resource.data.action is string
+        && request.resource.data.action.size() > 0
+        && request.resource.data.action.size() <= 50
+        && request.resource.data.summary is string
+        && request.resource.data.summary.size() <= 200
+        && request.resource.data.timestamp is string
+        && request.resource.data.timestamp.size() <= 64
+        && (!('createdAt' in request.resource.data)
+            || (request.resource.data.createdAt is string
+                && request.resource.data.createdAt.size() <= 64));
       allow update, delete: if false;
     }
 

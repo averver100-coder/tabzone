@@ -47,6 +47,7 @@ import {
   addAuditLogsLocalListener,
   fetchAuditLogs,
   fetchAuditLogsCount,
+  getLastAuditFetchError,
   getLocalAuditLogs,
 } from './services/auditService';
 import {
@@ -83,6 +84,7 @@ import {
   getRecommendedCart,
   isPartialUnreturnedRental,
   isReturnedHistoryLoaded,
+  isStrictActiveRental,
   RentalSummaryCounts,
   RentalUpdateInput,
   RETURNED_HISTORY_PAGE_SIZE,
@@ -213,6 +215,7 @@ function AppContent() {
     () => getLocalAuditLogs().length
   );
   const [isLoadingAuditLogs, setIsLoadingAuditLogs] = useState(false);
+  const [auditLogsError, setAuditLogsError] = useState<string | null>(null);
 
   const initialDataLoadedRef = useRef(false);
   const devicesLoadedRef = useRef(false);
@@ -271,7 +274,8 @@ function AppContent() {
   useEffect(() => {
     testFirestoreConnection();
 
-    // 0. SSO 마스터 쿠키 최우선 검사: 발견 시 Firebase Auth 소셜 로그인 검사 완전 건너뛰기 및 최고관리자 Mock User 주입
+    // 0. SSO 마스터 쿠키 우선 검사: 즉시 UI 세션을 복원하되 Firebase Auth 리스너는 계속 연결하여
+    //    실제 Firebase 인증 세션(deleteDoc / audit_logs 조회 권한)도 함께 동기화합니다.
     const masterSsoToken = getCookie('master_sso_token');
     if (masterSsoToken) {
       const mockMasterUser: AuthUser = {
@@ -287,20 +291,19 @@ function AppContent() {
       setRejectedEmail(null);
       setIsLoginModalOpen(false);
       setIsAuthLoading(false);
-      return;
     }
 
     // Fast-path: Check cross-domain SSO, persistent storage cache, or URL ticket
     const ssoUser = checkSSORestoration();
     const ssoSuperCookie = getCookie('sso_superadmin') || getCookie('tab_sso_user');
     const hasBuiltinSsoCookie = Boolean(
-      getCookie('master_sso_token') || (ssoSuperCookie && isBuiltinAdmin(ssoSuperCookie))
+      masterSsoToken || (ssoSuperCookie && isBuiltinAdmin(ssoSuperCookie))
     );
     const isBuiltinSsoSession = Boolean(
-      ssoUser && isBuiltinAdmin(ssoUser.email) && hasBuiltinSsoCookie
+      (ssoUser && isBuiltinAdmin(ssoUser.email) && hasBuiltinSsoCookie) || Boolean(masterSsoToken)
     );
 
-    if (ssoUser && isBuiltinAdmin(ssoUser.email)) {
+    if (!masterSsoToken && ssoUser && isBuiltinAdmin(ssoUser.email)) {
       setCurrentUser(ssoUser);
       setIsAuthLoading(false);
     }
@@ -732,9 +735,12 @@ function AppContent() {
     }
     setIsAuditLogsModalOpen(true);
     setIsLoadingAuditLogs(true);
-    void fetchAuditLogs(30, false)
-      .then((logs) => {
+    setAuditLogsError(null);
+    void Promise.all([fetchAuditLogs(100, true), fetchAuditLogsCount(true)])
+      .then(([logs, count]) => {
         setAuditLogs(logs);
+        setAuditLogsTotalCount(Math.max(count, logs.length));
+        setAuditLogsError(getLastAuditFetchError());
       })
       .finally(() => {
         setIsLoadingAuditLogs(false);
@@ -744,13 +750,15 @@ function AppContent() {
   const handleRefreshAuditLogs = useCallback(async () => {
     if (!isAuthorizedAdmin) return;
     setIsLoadingAuditLogs(true);
+    setAuditLogsError(null);
     try {
       const [logs, count] = await Promise.all([
-        fetchAuditLogs(30, true),
+        fetchAuditLogs(100, true),
         fetchAuditLogsCount(true),
       ]);
       setAuditLogs(logs);
-      setAuditLogsTotalCount(count);
+      setAuditLogsTotalCount(Math.max(count, logs.length));
+      setAuditLogsError(getLastAuditFetchError());
     } finally {
       setIsLoadingAuditLogs(false);
     }
@@ -1124,7 +1132,7 @@ function AppContent() {
     }
   };
 
-  // Complete remaining recovery for partial-unreturned rental (1 write, 0 reads, concurrency-locked)
+  // Complete remaining recovery for partial-unreturned rental (server-first updateDoc, concurrency-locked)
   const handleCompletePartialReturn = async (rental: Rental) => {
     if (resolvingPartialLockRef.current === rental.id) return;
     resolvingPartialLockRef.current = rental.id;
@@ -1144,7 +1152,11 @@ function AppContent() {
 
       const resolvedRecord = await completePartialReturn(operator, rental);
       setRentals((prev) =>
-        prev.map((r) => (r.id === rental.id ? resolvedRecord : r))
+        uniqueRentals(
+          prev.map((r) =>
+            r.id === rental.id || r.id === resolvedRecord.id ? resolvedRecord : r
+          )
+        )
       );
       playReturnSuccessSound();
       showToast(
@@ -1152,7 +1164,9 @@ function AppContent() {
       );
     } catch (err: any) {
       console.error('Complete partial return error:', err);
-      showToast('❌ 잔여 반납 완료 처리 중 오류가 발생했습니다.');
+      const reason =
+        err?.message || '원본 대여 문서 상태를 서버에 갱신하지 못했습니다.';
+      showToast(`❌ 잔여 반납 완료 실패: ${reason}`);
     } finally {
       resolvingPartialLockRef.current = null;
       setResolvingPartialId(null);
@@ -1188,26 +1202,38 @@ function AppContent() {
     );
   };
 
-  // Admin & Superadmin: Delete rental record in Master Management
+  // Admin & Superadmin: Permanently delete rental record in Firestore first, then update UI & capacities
   const handleDeleteRental = async (rental: Rental) => {
     const operator = currentUser
       ? { uid: currentUser.uid, email: currentUser.email }
       : { uid: 'superadmin-sso', email: SUPER_ADMIN_EMAIL };
 
-    await deleteRentalRecord(operator, rental);
-    setRentals((prev) => prev.filter((r) => r.id !== rental.id));
-    setRentalSummaryCounts((prev) => {
-      const nextActive =
-        rental.status === '대여 중' ? Math.max(0, prev.activeCount - 1) : prev.activeCount;
-      const nextReturned =
-        rental.status === '반납 완료' ? Math.max(0, prev.returnedCount - 1) : prev.returnedCount;
-      return {
-        activeCount: nextActive,
-        returnedCount: nextReturned,
-        totalCount: nextActive + nextReturned,
-      };
-    });
-    showToast(`🗑️ [${rental.teacherName} / ${rental.gradeClass}] 대여 기록이 삭제되었습니다.`);
+    try {
+      await deleteRentalRecord(operator, rental);
+
+      // Update UI state & recalculate cart capacities only after backend permanent deletion succeeds
+      const nextRentals = uniqueRentals(
+        getCachedCombinedRentals().filter((r) => r.id !== rental.id)
+      );
+      setRentals(nextRentals);
+      setRentalSummaryCounts((prev) => {
+        const nextActive =
+          rental.status === '대여 중' ? Math.max(0, prev.activeCount - 1) : prev.activeCount;
+        const nextReturned =
+          rental.status === '반납 완료' ? Math.max(0, prev.returnedCount - 1) : prev.returnedCount;
+        return {
+          activeCount: nextActive,
+          returnedCount: nextReturned,
+          totalCount: nextActive + nextReturned,
+        };
+      });
+      showToast(`🗑️ [${rental.teacherName} / ${rental.gradeClass}] 대여 기록이 영구 삭제되었습니다.`);
+    } catch (err: any) {
+      const errMessage =
+        err?.message || '서버에서 대여 기록 삭제 중 오류가 발생했습니다.';
+      showToast(`❌ 삭제 실패: ${errMessage}`);
+      throw err;
+    }
   };
 
   // Whitelist management handlers (Superadmin only)
@@ -1301,7 +1327,10 @@ function AppContent() {
   const { cartA, cartB, totalAvailable } = calculateCartCapacities(rentals);
   const partialSummary = getPartialUnreturnedSummary(rentals);
   const recommendedCart = getRecommendedCart(rentals);
-  const activeRentals = rentals.filter((r) => r.status === '대여 중');
+  const activeRentals = rentals.filter((r) => isStrictActiveRental(r));
+  const isErrorNotice = Boolean(
+    actionNotice && (actionNotice.startsWith('❌') || actionNotice.startsWith('⚠️'))
+  );
 
 
   return (
@@ -1323,9 +1352,19 @@ function AppContent() {
 
       {/* Floating Action Notice Toast */}
       {actionNotice && (
-        <div className="fixed top-18 left-1/2 -translate-x-1/2 z-50 animate-in fade-in slide-in-from-top-3 duration-200">
-          <div className="px-5 py-3 rounded-2xl bg-slate-900/95 text-white text-xs sm:text-sm font-bold shadow-xl border border-slate-700 flex items-center gap-2 backdrop-blur-md">
-            <CheckCircle className="w-4 h-4 text-emerald-400 shrink-0" />
+        <div className="fixed top-18 left-1/2 -translate-x-1/2 z-50 animate-in fade-in slide-in-from-top-3 duration-200 max-w-[92vw]">
+          <div
+            className={`px-5 py-3 rounded-2xl text-white text-xs sm:text-sm font-bold shadow-xl border flex items-center gap-2 backdrop-blur-md ${
+              isErrorNotice
+                ? 'bg-rose-950/95 border-rose-500/70'
+                : 'bg-slate-900/95 border-slate-700'
+            }`}
+          >
+            {isErrorNotice ? (
+              <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+            ) : (
+              <CheckCircle className="w-4 h-4 text-emerald-400 shrink-0" />
+            )}
             <span>{actionNotice}</span>
           </div>
         </div>
@@ -1549,7 +1588,12 @@ function AppContent() {
         currentUser={isAuthorizedAdmin ? currentUser : null}
         auditLogs={auditLogs}
         isLoading={isLoadingAuditLogs}
+        errorMessage={auditLogsError}
         onRefresh={handleRefreshAuditLogs}
+        onOpenLogin={() => {
+          setIsAuditLogsModalOpen(false);
+          setIsLoginModalOpen(true);
+        }}
       />
 
       {isAuthorizedSuperAdmin && isAnalyticsModalOpen && (

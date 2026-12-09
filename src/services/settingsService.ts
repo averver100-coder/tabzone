@@ -131,8 +131,8 @@ export async function updateOperatingHours(
     await setDoc(SETTINGS_DOC_REF, schedule, { merge: true });
     await createAuditLog(
       { uid: updatedByEmail, email: updatedByEmail },
-      'UPDATE_OPERATING_HOURS',
-      '요일별 마감 시간 변경',
+      '관리자 설정 변경',
+      '요일별 마감 시간 설정 변경',
       `월/화: ${schedule.mon}/${schedule.tue}, 수/목/금: ${schedule.wed}/${schedule.thu}/${schedule.fri}`
     );
   } catch (e) {

@@ -70,6 +70,7 @@ export interface AuditLog {
   userId: string;
   userEmail: string;
   timestamp: string;
+  createdAt?: string;
   action: string;
   summary: string;
   details?: string;

@@ -80,6 +80,24 @@
           "description": "반납 확인 비고 및 특이사항 메모",
           "maxLength": 200
         },
+        "unreturnedQuantity": {
+          "type": "number",
+          "description": "부분 미반납 잔여 대수 (0이면 전량 회수 완료)"
+        },
+        "partialReturnResolved": {
+          "type": "boolean",
+          "description": "부분 미반납 잔여 회수 완료 여부"
+        },
+        "partialReturnResolvedAt": {
+          "type": "string",
+          "description": "잔여 회수 완료 시각 (ISO 형식)",
+          "maxLength": 64
+        },
+        "partialReturnResolvedBy": {
+          "type": "string",
+          "description": "잔여 회수 확인자",
+          "maxLength": 128
+        },
         "createdByEmail": {
           "type": "string",
           "description": "등록자 계정 이메일"
@@ -213,6 +231,10 @@
         "timestamp": {
           "type": "string",
           "description": "로그 기록 일시 (ISO)"
+        },
+        "createdAt": {
+          "type": "string",
+          "description": "로그 생성 일시 (ISO, 최신순 정렬 기준)"
         },
         "action": {
           "type": "string",

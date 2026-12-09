@@ -31,7 +31,9 @@ import {
 } from '../lib/periodSchedule';
 import {
   getPartialUnreturnedInfo,
+  isActiveOrPartialRental,
   isPartialUnreturnedRental,
+  isStrictActiveRental,
   uniqueRentals,
 } from '../services/rentalService';
 import { Approver, CartType, Rental } from '../types';
@@ -222,10 +224,8 @@ export const RentalList: React.FC<RentalListProps> = ({
     return true;
   });
 
-  // Helper: Active tab includes both active rentals AND unresolved partial-unreturned rentals
-  const isActiveOrPartial = (rental: Rental) =>
-    (rental.status === '대여 중' && (!rental.returnedAt || rental.returnedAt === '')) ||
-    isPartialUnreturnedRental(rental);
+  // Helper: Active tab includes both strict active rentals AND unresolved partial-unreturned rentals
+  const isActiveOrPartial = (rental: Rental) => isActiveOrPartialRental(rental);
 
   // Dynamic counts for tab badges based on current search query
   const matchedActiveCount = queryMatchedRentals.filter((r) => isActiveOrPartial(r)).length;
@@ -239,8 +239,8 @@ export const RentalList: React.FC<RentalListProps> = ({
     return true;
   });
 
-  const strictActiveRentalsCount = uniqueRentalsList.filter(
-    (r) => r.status === '대여 중' && (!r.returnedAt || r.returnedAt === '')
+  const strictActiveRentalsCount = uniqueRentalsList.filter((r) =>
+    isStrictActiveRental(r)
   ).length;
   const partialUnreturnedCount = uniqueRentalsList.filter((r) => isPartialUnreturnedRental(r)).length;
   const activeRentalsCount = strictActiveRentalsCount + partialUnreturnedCount;
@@ -506,12 +506,12 @@ export const RentalList: React.FC<RentalListProps> = ({
             const createdFormatted = formatCompactDateTime(rental.createdAt);
             const returnedFormatted = formatCompactDateTime(rental.returnedAt);
 
-            // Check if return notes indicate missing device or alert
+            // Check if return notes indicate unresolved missing device or hardware alert
             const hasReturnNotes = Boolean(rental.returnNotes && rental.returnNotes.trim());
             const isNotesWarning =
               isPartialUnreturned ||
               (hasReturnNotes &&
-                (rental.returnNotes!.includes('미반납') ||
+                ((!partialInfo.isResolvedPartial && rental.returnNotes!.includes('미반납')) ||
                   rental.returnNotes!.includes('분실') ||
                   rental.returnNotes!.includes('파손') ||
                   rental.returnNotes!.includes('불량')));
@@ -905,6 +905,23 @@ export const RentalList: React.FC<RentalListProps> = ({
                               <FileText className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
                               <span className="text-emerald-700">특이사항:</span>
                               <span className="text-slate-800">{rental.returnNotes}</span>
+                            </div>
+                          </>
+                        )}
+                        {partialInfo.isResolvedPartial && rental.partialReturnResolvedAt && (
+                          <>
+                            <span className="text-emerald-300 hidden sm:inline">|</span>
+                            <div className="flex items-center gap-1.5 font-bold">
+                              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                              <span className="text-emerald-700">잔여 회수 완료:</span>
+                              <span className="font-mono font-extrabold text-emerald-950 bg-white px-2 py-0.5 rounded-md border border-emerald-200/80">
+                                {formatFullDateTime(rental.partialReturnResolvedAt)}
+                              </span>
+                              {rental.partialReturnResolvedBy && (
+                                <span className="text-emerald-800">
+                                  ({rental.partialReturnResolvedBy})
+                                </span>
+                              )}
                             </div>
                           </>
                         )}

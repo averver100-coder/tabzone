@@ -14,7 +14,7 @@ import {
   updateDoc,
   where,
 } from 'firebase/firestore';
-import { db } from '../lib/firebase';
+import { auth, db } from '../lib/firebase';
 import { formatTimeHHMM } from '../lib/periodSchedule';
 import { isValidSvgSignaturePath } from '../components/SignaturePad';
 import { CartCapacity, CartType, Rental, RentalStatus } from '../types';
@@ -142,7 +142,7 @@ export function getLocalRentals(): Rental[] {
     const raw = localStorage.getItem(LOCAL_STORAGE_RENTALS_KEY);
     if (raw) {
       const parsed = JSON.parse(raw);
-      return Array.isArray(parsed) ? sortRentalsDesc(parsed) : [];
+      return Array.isArray(parsed) ? uniqueRentals(parsed) : [];
     }
   } catch {
     // Ignore error
@@ -154,7 +154,7 @@ function saveLocalRentals(rentals: Rental[]) {
   try {
     localStorage.setItem(
       LOCAL_STORAGE_RENTALS_KEY,
-      JSON.stringify(sortRentalsDesc(rentals).slice(0, 200))
+      JSON.stringify(uniqueRentals(rentals).slice(0, 200))
     );
   } catch {
     // Ignore error
@@ -189,46 +189,62 @@ export function parseUnreturnedQuantityFromNotes(
 }
 
 /**
- * Determine whether a returned rental still has unresolved partial-unreturned items.
+ * Single Source of Truth for evaluating partial-unreturned status across filters,
+ * badges, capacity calculations, and the '잔여 반납 완료' action button.
  * Pure in-memory evaluation (0 Firestore reads).
  */
 export function getPartialUnreturnedInfo(rental: Rental): {
   isPartialUnreturned: boolean;
   unreturnedCount: number | null;
+  isResolvedPartial: boolean;
 } {
   if (!rental || rental.status !== '반납 완료') {
-    return { isPartialUnreturned: false, unreturnedCount: null };
-  }
-  if (rental.partialReturnResolved === true) {
-    return { isPartialUnreturned: false, unreturnedCount: null };
-  }
-  if (typeof rental.unreturnedQuantity === 'number') {
-    if (rental.unreturnedQuantity > 0) {
-      return {
-        isPartialUnreturned: true,
-        unreturnedCount: Math.min(
-          rental.unreturnedQuantity,
-          Math.max(1, Number(rental.quantity) || rental.unreturnedQuantity)
-        ),
-      };
-    }
-    if (rental.unreturnedQuantity === 0) {
-      return { isPartialUnreturned: false, unreturnedCount: null };
-    }
+    return { isPartialUnreturned: false, unreturnedCount: 0, isResolvedPartial: false };
   }
 
   const notes = (rental.returnNotes || '').trim();
-  if (!notes || !notes.includes('미반납')) {
-    return { isPartialUnreturned: false, unreturnedCount: null };
+  const hasResolvedNote = Boolean(notes) && PARTIAL_RESOLVED_NOTE_REGEX.test(notes);
+  const hasResolvedFlag =
+    rental.partialReturnResolved === true ||
+    Boolean(rental.partialReturnResolvedAt && String(rental.partialReturnResolvedAt).trim());
+
+  const hasExplicitQty =
+    rental.unreturnedQuantity !== null &&
+    rental.unreturnedQuantity !== undefined &&
+    !Number.isNaN(Number(rental.unreturnedQuantity));
+  const explicitQty = hasExplicitQty ? Number(rental.unreturnedQuantity) : null;
+
+  // 1. Authoritative completion markers always win — resolved records never show as unreturned again
+  if (hasResolvedFlag || explicitQty === 0 || hasResolvedNote) {
+    return {
+      isPartialUnreturned: false,
+      unreturnedCount: 0,
+      isResolvedPartial: hasResolvedFlag || hasResolvedNote,
+    };
   }
-  if (PARTIAL_RESOLVED_NOTE_REGEX.test(notes)) {
-    return { isPartialUnreturned: false, unreturnedCount: null };
+
+  // 2. Authoritative numeric remaining unreturned quantity (> 0)
+  if (explicitQty !== null && explicitQty > 0) {
+    return {
+      isPartialUnreturned: true,
+      unreturnedCount: Math.min(
+        explicitQty,
+        Math.max(1, Number(rental.quantity) || explicitQty)
+      ),
+      isResolvedPartial: false,
+    };
+  }
+
+  // 3. Legacy fallback for older records that recorded "N대 미반납" only in returnNotes
+  if (!notes || !notes.includes('미반납')) {
+    return { isPartialUnreturned: false, unreturnedCount: 0, isResolvedPartial: false };
   }
 
   const parsedCount = parseUnreturnedQuantityFromNotes(notes, Number(rental.quantity) || undefined);
   return {
     isPartialUnreturned: true,
     unreturnedCount: parsedCount,
+    isResolvedPartial: false,
   };
 }
 
@@ -342,12 +358,12 @@ export async function fetchActiveRentals(forceRefresh = false): Promise<Rental[]
       const list: Rental[] = [];
       snapshot.forEach((docSnap) => {
         const item = docSnap.data() as Rental;
-        if (item && item.id) {
-          list.push(item);
+        if (item && (docSnap.id || item.id)) {
+          list.push({ ...item, id: docSnap.id });
         }
       });
 
-      const sorted = sortRentalsDesc(list);
+      const sorted = uniqueRentals(list);
       cachedActiveRentals = sorted;
       lastActiveRentalsSyncTs = Date.now();
 
@@ -467,8 +483,8 @@ async function queryReturnedRentalsPage(
     const items: Rental[] = [];
     snap.forEach((docSnap) => {
       const data = docSnap.data() as Rental;
-      if (data && data.id && data.status === '반납 완료') {
-        items.push(data);
+      if (data && (docSnap.id || data.id) && data.status === '반납 완료') {
+        items.push({ ...data, id: docSnap.id });
       }
     });
     const lastDoc = snap.docs.length > 0 ? snap.docs[snap.docs.length - 1] : cursor;
@@ -501,8 +517,8 @@ async function queryReturnedRentalsPage(
     const items: Rental[] = [];
     snap.forEach((docSnap) => {
       const data = docSnap.data() as Rental;
-      if (data && data.id) {
-        items.push(data);
+      if (data && (docSnap.id || data.id)) {
+        items.push({ ...data, id: docSnap.id });
       }
     });
     const lastDoc = snap.docs.length > 0 ? snap.docs[snap.docs.length - 1] : cursor;
@@ -625,8 +641,9 @@ export function calculateCartCapacities(rentals: Rental[]): {
   cartB: CartCapacity;
   totalAvailable: number;
 } {
-  const activeRentals = rentals.filter((r) => r.status === '대여 중');
-  const partialSummary = getPartialUnreturnedSummary(rentals);
+  const deduplicated = uniqueRentals(rentals);
+  const activeRentals = deduplicated.filter((r) => isStrictActiveRental(r));
+  const partialSummary = getPartialUnreturnedSummary(deduplicated);
 
   const rentedA =
     activeRentals
@@ -923,35 +940,51 @@ export async function returnRental(
 }
 
 /**
- * Mark remaining partial-unreturned items as fully recovered (1 write, 0 Firestore reads).
- * Immediately updates in-memory caches, localStorage, and storage capacities.
+ * Mark remaining partial-unreturned items as fully recovered in Firestore FIRST.
+ * Guarantees the original rental document is updated before updating local state/cache
+ * or writing an audit log. Throws a descriptive error if the document is missing or update fails.
  */
 export async function completePartialReturn(
   operator: { uid: string; email: string; displayName?: string },
   rental: Rental
 ): Promise<Rental> {
-  const docRef = doc(db, RENTALS_COLLECTION, rental.id);
+  const targetId = (rental?.id || '').trim();
+  if (!targetId) {
+    throw new Error('잔여 반납 완료 처리할 대여 기록의 고유 ID를 확인할 수 없습니다.');
+  }
+
   const resolvedAt = new Date().toISOString();
-  const resolvedBy =
+  const resolvedBy = (
     (operator.displayName || '').trim() ||
     rental.returnApprover ||
     rental.approver ||
-    operator.email;
+    operator.email
+  ).slice(0, 128);
   const resolvedTimeLabel = formatTimeHHMM(resolvedAt);
   const partialInfo = getPartialUnreturnedInfo(rental);
 
   const existingNotes = (rental.returnNotes || '').trim();
-  const nextReturnNotes = existingNotes
+  const resolvedSuffix = `잔여 회수 완료 (${resolvedTimeLabel})`;
+  const rawNextNotes = existingNotes
     ? PARTIAL_RESOLVED_NOTE_REGEX.test(existingNotes)
       ? existingNotes
-      : `${existingNotes} → 잔여 회수 완료 (${resolvedTimeLabel})`
-    : `잔여 회수 완료 (${resolvedTimeLabel})`;
+      : `${existingNotes} → ${resolvedSuffix}`
+    : resolvedSuffix;
+  const nextReturnNotes =
+    rawNextNotes.length <= 200
+      ? rawNextNotes
+      : `${existingNotes.slice(0, Math.max(0, 200 - resolvedSuffix.length - 4))}… → ${resolvedSuffix}`.slice(
+          0,
+          200
+        );
 
-  const updatedRental: Rental = {
-    ...rental,
-    status: '반납 완료',
-    returnedAt: rental.returnedAt || resolvedAt,
-    returnApprover: rental.returnApprover || resolvedBy,
+  const resolvedReturnedAt = rental.returnedAt || resolvedAt;
+  const resolvedReturnApprover = (rental.returnApprover || resolvedBy).slice(0, 50);
+
+  const updatePayload = {
+    status: '반납 완료' as RentalStatus,
+    returnedAt: resolvedReturnedAt,
+    returnApprover: resolvedReturnApprover,
     returnNotes: nextReturnNotes,
     unreturnedQuantity: 0,
     partialReturnResolved: true,
@@ -960,31 +993,70 @@ export async function completePartialReturn(
     updatedByEmail: operator.email,
   };
 
-  // Update in-memory returned cache & localStorage immediately (0 Firestore reads)
+  let authoritativeId = targetId;
+
+  // 1. Update original Firestore document FIRST — never mutate local cache or write audit logs on failure
+  try {
+    const docRef = doc(db, RENTALS_COLLECTION, targetId);
+    try {
+      await updateDoc(docRef, updatePayload);
+    } catch (directError: any) {
+      if (directError?.code === 'not-found') {
+        // Fallback: locate legacy/migrated document whose stored `id` field matches targetId
+        const legacySnap = await getDocs(
+          query(collection(db, RENTALS_COLLECTION), where('id', '==', targetId), limit(5))
+        );
+        if (legacySnap.empty) {
+          throw new Error(
+            `서버에서 원본 대여 문서를 찾을 수 없습니다 (ID: ${targetId}). 이미 삭제되었거나 동기화되지 않은 기록입니다.`
+          );
+        }
+        await Promise.all(legacySnap.docs.map((matchedDoc) => updateDoc(matchedDoc.ref, updatePayload)));
+        authoritativeId = legacySnap.docs[0].id;
+      } else {
+        throw directError;
+      }
+    }
+  } catch (error: any) {
+    const code = error?.code || '';
+    console.error('Firestore completePartialReturn updateDoc failed:', error);
+    if (code === 'permission-denied') {
+      throw new Error(
+        '서버 권한(permission-denied)으로 인해 원본 대여 문서를 갱신하지 못했습니다. 관리자 계정 로그인 상태 또는 Firestore 보안 규칙을 확인해 주세요.'
+      );
+    }
+    if (error instanceof Error && error.message.includes('원본 대여 문서를 찾을 수 없습니다')) {
+      throw error;
+    }
+    throw new Error(
+      `원본 대여 문서 상태를 서버에 저장하지 못했습니다 (${code || error?.message || '네트워크 오류'}). 잠시 후 다시 시도해 주세요.`
+    );
+  }
+
+  const updatedRental: Rental = {
+    ...rental,
+    id: authoritativeId,
+    ...updatePayload,
+  };
+
+  // 2. Only AFTER Firestore updateDoc succeeds, update in-memory caches & localStorage cleanly
+  if (cachedActiveRentals !== null) {
+    cachedActiveRentals = cachedActiveRentals.filter(
+      (r) => r.id !== targetId && r.id !== authoritativeId
+    );
+  }
+
   if (cachedReturnedRentals !== null) {
-    cachedReturnedRentals = sortRentalsDesc([
+    cachedReturnedRentals = uniqueRentals([
       updatedRental,
-      ...cachedReturnedRentals.filter((r) => r.id !== rental.id),
+      ...cachedReturnedRentals.filter((r) => r.id !== targetId && r.id !== authoritativeId),
     ]);
     syncCombinedCacheToLocalStorage();
   } else {
-    saveLocalRentals(mergeRentalsById([updatedRental], getLocalRentals()));
-  }
-
-  try {
-    await updateDoc(docRef, {
-      status: '반납 완료',
-      returnedAt: updatedRental.returnedAt,
-      returnApprover: updatedRental.returnApprover,
-      returnNotes: nextReturnNotes,
-      unreturnedQuantity: 0,
-      partialReturnResolved: true,
-      partialReturnResolvedAt: resolvedAt,
-      partialReturnResolvedBy: resolvedBy,
-      updatedByEmail: operator.email,
-    });
-  } catch (error) {
-    console.warn('Firestore completePartialReturn updateDoc notice, updated locally:', error);
+    const cleanedLocal = getLocalRentals().filter(
+      (r) => r.id !== targetId && r.id !== authoritativeId
+    );
+    saveLocalRentals(uniqueRentals([updatedRental, ...cleanedLocal]));
   }
 
   const tabletDetail =
@@ -992,11 +1064,12 @@ export async function completePartialReturn(
       ? `잔여 ${partialInfo.unreturnedCount}대 전량 회수`
       : '미반납 잔여 건 회수 완료';
 
+  // 3. Append immutable audit log ONLY after Firestore document update succeeded
   await createAuditLog(
     operator,
     '잔여 반납 완료',
     `${rental.teacherName} 선생님 (${rental.gradeClass}) ${rental.cartUsed} ${tabletDetail}`,
-    `회수시각: ${new Date(resolvedAt).toLocaleTimeString('ko-KR')}, 확인자: ${resolvedBy}, 기존비고: ${
+    `문서ID: ${authoritativeId}, 회수시각: ${new Date(resolvedAt).toLocaleTimeString('ko-KR')}, 확인자: ${resolvedBy}, 기존비고: ${
       existingNotes || '-'
     }, 처리자: ${operator.email}`
   );
@@ -1168,41 +1241,85 @@ export async function updateRentalRecord(
 }
 
 /**
- * Delete a rental record by Admin / Superadmin (0 extra Firestore reads)
+ * Permanently delete a rental record from Firestore first.
+ * Never mutates local state/cache or records an audit log if backend deletion fails.
  */
 export async function deleteRentalRecord(
   operator: { uid: string; email: string },
   rental: Rental
 ): Promise<void> {
-  const docRef = doc(db, RENTALS_COLLECTION, rental.id);
+  const targetId = (rental?.id || '').trim();
+  if (!targetId) {
+    throw new Error('삭제할 대여 기록의 고유 ID를 확인할 수 없습니다.');
+  }
 
-  cachedActiveRentals = (cachedActiveRentals ?? []).filter((r) => r.id !== rental.id);
-  cachedReturnedRentals = (cachedReturnedRentals ?? []).filter((r) => r.id !== rental.id);
+  const docRef = doc(db, RENTALS_COLLECTION, targetId);
+
+  try {
+    // 1. Delete exact document by authoritative Firestore document ID
+    await deleteDoc(docRef);
+
+    // 2. Safety sweep: if a legacy/migrated doc stored the same `id` field under a different key, delete it too
+    const legacyMatchSnap = await getDocs(
+      query(collection(db, RENTALS_COLLECTION), where('id', '==', targetId), limit(10))
+    );
+    if (!legacyMatchSnap.empty) {
+      await Promise.all(legacyMatchSnap.docs.map((matchDoc) => deleteDoc(matchDoc.ref)));
+    }
+  } catch (error: any) {
+    const code = error?.code || '';
+    console.error('Firestore permanent deleteRentalRecord failed:', error);
+    if (code === 'permission-denied') {
+      if (!auth.currentUser) {
+        throw new Error(
+          'Firebase 관리자 인증 세션이 연결되지 않아 서버 삭제가 거부되었습니다. 우측 상단에서 Google 관리자 계정으로 다시 로그인한 뒤 삭제해 주세요.'
+        );
+      }
+      throw new Error(
+        '서버 삭제 권한(permission-denied)이 거부되었습니다. 화이트리스트 승인 관리자 권한을 확인해 주세요.'
+      );
+    }
+    throw new Error(
+      `서버에서 대여 기록을 삭제하지 못했습니다 (${code || error?.message || '네트워크 오류'}). 잠시 후 다시 시도해 주세요.`
+    );
+  }
+
+  // 3. Only after Firestore permanent deletion succeeds, update in-memory & localStorage caches
+  if (cachedActiveRentals !== null) {
+    cachedActiveRentals = cachedActiveRentals.filter((r) => r.id !== targetId);
+  }
+  if (cachedReturnedRentals !== null) {
+    cachedReturnedRentals = cachedReturnedRentals.filter((r) => r.id !== targetId);
+  }
 
   if (cachedSummaryCounts) {
+    const nextActive =
+      cachedActiveRentals !== null
+        ? cachedActiveRentals.length
+        : rental.status === '대여 중'
+        ? Math.max(0, cachedSummaryCounts.activeCount - 1)
+        : cachedSummaryCounts.activeCount;
     const nextReturned =
       rental.status === '반납 완료'
         ? Math.max(0, cachedSummaryCounts.returnedCount - 1)
         : cachedSummaryCounts.returnedCount;
     cachedSummaryCounts = {
-      activeCount: cachedActiveRentals.length,
+      activeCount: nextActive,
       returnedCount: nextReturned,
-      totalCount: cachedActiveRentals.length + nextReturned,
+      totalCount: nextActive + nextReturned,
     };
   }
-  syncCombinedCacheToLocalStorage();
 
-  try {
-    await deleteDoc(docRef);
-  } catch (error) {
-    console.warn('Firestore deleteRentalRecord notice, removed locally:', error);
-  }
+  // Remove permanently from localStorage cache as well
+  const cleanedLocal = getLocalRentals().filter((r) => r.id !== targetId);
+  saveLocalRentals(mergeRentalsById(getCachedCombinedRentals(), cleanedLocal).filter((r) => r.id !== targetId));
 
+  // 4. Append immutable audit log ONLY after deletion succeeds
   await createAuditLog(
     operator,
     '대여 기록 삭제',
-    `${rental.teacherName} 선생님 (${rental.gradeClass}) ${rental.cartUsed} ${rental.quantity}대 기록 삭제`,
-    `교시: ${rental.period}, 수령자: ${rental.studentRep}, 상태: ${rental.status}, 삭제자: ${operator.email}`
+    `${rental.teacherName} 선생님 (${rental.gradeClass}) ${rental.cartUsed} ${rental.quantity}대 기록 영구 삭제`,
+    `문서ID: ${targetId}, 교시: ${rental.period}, 수령자: ${rental.studentRep}, 상태: ${rental.status}, 삭제자: ${operator.email}`
   );
 
   triggerAutoBackupIfNeeded(
