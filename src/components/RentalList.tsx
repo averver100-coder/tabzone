@@ -9,6 +9,7 @@ import {
   CheckCircle2,
   ChevronDown,
   Clock,
+  Database,
   FastForward,
   FileText,
   Filter,
@@ -25,6 +26,7 @@ import {
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import React, { useEffect, useRef, useState } from 'react';
+import { APP_VERSION } from '../lib/appVersion';
 import {
   formatOverdueDuration,
   getRentalOverdueInfo,
@@ -34,6 +36,7 @@ import {
   isActiveOrPartialRental,
   isPartialUnreturnedRental,
   isStrictActiveRental,
+  RentalDbInspectionResult,
   uniqueRentals,
 } from '../services/rentalService';
 import { Approver, CartType, Rental } from '../types';
@@ -66,6 +69,7 @@ interface RentalListProps {
   returningId: string | null;
   onCompletePartialReturn?: (rental: Rental) => Promise<void>;
   resolvingPartialId?: string | null;
+  onInspectPartialRental?: (rental: Rental) => Promise<RentalDbInspectionResult>;
   onExtend?: (
     rental: Rental,
     extensionData: { period: string; expectedReturnAt: string }
@@ -89,6 +93,7 @@ export const RentalList: React.FC<RentalListProps> = ({
   returningId,
   onCompletePartialReturn,
   resolvingPartialId = null,
+  onInspectPartialRental,
   onExtend,
   extendingId = null,
 }) => {
@@ -99,6 +104,10 @@ export const RentalList: React.FC<RentalListProps> = ({
   const [extendTargetRental, setExtendTargetRental] = useState<Rental | null>(null);
   const [viewingSignatureRental, setViewingSignatureRental] = useState<Rental | null>(null);
   const [confirmResolvePartialId, setConfirmResolvePartialId] = useState<string | null>(null);
+  const [inspectingId, setInspectingId] = useState<string | null>(null);
+  const [inspectionResults, setInspectionResults] = useState<
+    Record<string, RentalDbInspectionResult>
+  >({});
   const [isWeeklyChartOpen, setIsWeeklyChartOpen] = useState(false);
   const [recentlyReturnedIds, setRecentlyReturnedIds] = useState<Set<string>>(new Set());
   const [expandedReturnIds, setExpandedReturnIds] = useState<Set<string>>(new Set());
@@ -769,6 +778,34 @@ export const RentalList: React.FC<RentalListProps> = ({
                           />
                         </button>
 
+                        {onInspectPartialRental && (
+                          <button
+                            type="button"
+                            disabled={inspectingId === rental.id}
+                            onClick={async () => {
+                              setInspectingId(rental.id);
+                              try {
+                                const res = await onInspectPartialRental(rental);
+                                setInspectionResults((prev) => ({
+                                  ...prev,
+                                  [rental.id]: res,
+                                }));
+                              } finally {
+                                setInspectingId(null);
+                              }
+                            }}
+                            className="h-8 px-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 active:scale-95 disabled:opacity-50 text-slate-700 text-xs font-bold flex items-center gap-1 shadow-2xs transition cursor-pointer"
+                            title="Firestore 서버 원본 문서의 현재 필드를 실시간 조회하여 부분 미반납 원인을 확인합니다"
+                          >
+                            {inspectingId === rental.id ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-600" />
+                            ) : (
+                              <Database className="w-3.5 h-3.5 text-slate-500" />
+                            )}
+                            <span>DB확인</span>
+                          </button>
+                        )}
+
                         {onCompletePartialReturn && (
                           isConfirmingPartial ? (
                             <div className="inline-flex items-center gap-1">
@@ -866,6 +903,88 @@ export const RentalList: React.FC<RentalListProps> = ({
                     )}
                   </div>
                 </div>
+
+                {/* On-demand live Firestore DB Field Inspection Readout */}
+                {inspectionResults[rental.id] && (
+                  <div className="mt-1 ml-0 sm:ml-10 px-3.5 py-2.5 rounded-xl bg-slate-900 text-slate-100 border border-slate-700 text-xs space-y-1.5 shadow-sm">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 font-bold text-sky-300">
+                        <Database className="w-3.5 h-3.5 shrink-0" />
+                        <span>Firestore 실시간 문서 조회 결과</span>
+                        <span className="font-mono text-[11px] text-slate-400">
+                          (docId: {inspectionResults[rental.id].docId} · 앱버전: {APP_VERSION})
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setInspectionResults((prev) => {
+                            const next = { ...prev };
+                            delete next[rental.id];
+                            return next;
+                          })
+                        }
+                        className="p-1 rounded hover:bg-slate-800 text-slate-400 hover:text-white cursor-pointer"
+                        aria-label="DB 조회 결과 닫기"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                    <p className="text-amber-300 font-semibold leading-snug">
+                      판정 원인: {inspectionResults[rental.id].diagnosis}
+                    </p>
+                    {inspectionResults[rental.id].serverFields && (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-x-3 gap-y-1 font-mono text-[11px] bg-slate-950/70 rounded-lg p-2 border border-slate-800">
+                        <div>
+                          <span className="text-slate-400">status: </span>
+                          <span className="text-emerald-300">
+                            {String(inspectionResults[rental.id].serverFields!.status)}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="text-slate-400">unreturnedQuantity: </span>
+                          <span className="text-amber-200">
+                            {String(inspectionResults[rental.id].serverFields!.unreturnedQuantity)}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="text-slate-400">partialReturnResolved: </span>
+                          <span className="text-amber-200">
+                            {String(
+                              inspectionResults[rental.id].serverFields!.partialReturnResolved
+                            )}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="text-slate-400">remainingCount: </span>
+                          <span className="text-slate-200">
+                            {String(inspectionResults[rental.id].serverFields!.remainingCount)}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="text-slate-400">partialReturn: </span>
+                          <span className="text-slate-200">
+                            {String(inspectionResults[rental.id].serverFields!.partialReturn)}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="text-slate-400">partialReturnResolvedAt: </span>
+                          <span className="text-slate-200">
+                            {String(
+                              inspectionResults[rental.id].serverFields!.partialReturnResolvedAt
+                            )}
+                          </span>
+                        </div>
+                        <div className="sm:col-span-2 lg:col-span-3 truncate">
+                          <span className="text-slate-400">returnNotes: </span>
+                          <span className="text-rose-200">
+                            {String(inspectionResults[rental.id].serverFields!.returnNotes)}
+                          </span>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 {/* Expandable Return Details Accordion Panel with Smooth Height Animation */}
                 <AnimatePresence initial={false}>

@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import App from './App.tsx';
 import './index.css';
+import { APP_VERSION, isNewerVersion } from './lib/appVersion';
 
 type AccessState = 'checking' | 'granted' | 'denied';
 
@@ -117,6 +118,53 @@ function NetworkFirstGate() {
           await purgeServiceWorkerCaches();
           if (isMounted) setAccessState('denied');
           return;
+        }
+
+        const serverVersion = data.version.trim();
+        console.info('[TabZone][PWA] 배포 버전 확인:', {
+          clientVersion: APP_VERSION,
+          serverVersion,
+        });
+
+        // If browser/PWA is running an older cached bundle than /version.json,
+        // purge Cache Storage + activate waiting SW and reload ONCE before mounting <App /> (0 Firestore reads).
+        if (serverVersion && isNewerVersion(serverVersion, APP_VERSION)) {
+          let alreadyReloadedForVer = false;
+          try {
+            alreadyReloadedForVer =
+              sessionStorage.getItem('tabzone_auto_upgraded_ver') === serverVersion;
+          } catch {
+            alreadyReloadedForVer = false;
+          }
+
+          if (!alreadyReloadedForVer) {
+            console.warn(
+              `[TabZone][PWA] 이전 빌드 캐시 감지 (client=${APP_VERSION} < server=${serverVersion}) → 캐시/서비스워커 갱신 후 1회 리로드`
+            );
+            try {
+              sessionStorage.setItem('tabzone_auto_upgraded_ver', serverVersion);
+            } catch {
+              // Ignore storage error
+            }
+            await purgeServiceWorkerCaches();
+            try {
+              if ('serviceWorker' in navigator) {
+                const regs = await navigator.serviceWorker.getRegistrations();
+                await Promise.all(
+                  regs.map(async (reg) => {
+                    await reg.update().catch(() => {});
+                    if (reg.waiting) {
+                      reg.waiting.postMessage({ type: 'SKIP_WAITING' });
+                    }
+                  })
+                );
+              }
+            } catch {
+              // Ignore SW update error
+            }
+            window.location.reload();
+            return;
+          }
         }
 
         if (isMounted) {

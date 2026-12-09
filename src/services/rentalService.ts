@@ -4,6 +4,8 @@ import {
   doc,
   DocumentData,
   getCountFromServer,
+  getDoc,
+  getDocFromServer,
   getDocs,
   limit,
   orderBy,
@@ -336,9 +338,299 @@ export function setCachedRentalsFromRestore(allRentals: Rental[]): void {
   saveLocalRentals(sorted);
 }
 
+export interface RentalDbInspectionResult {
+  requestedId: string;
+  docId: string;
+  exists: boolean;
+  foundViaLegacyField: boolean;
+  serverFields: {
+    status: unknown;
+    unreturnedQuantity: unknown;
+    partialReturnResolved: unknown;
+    partialReturnResolvedAt: unknown;
+    partialReturnResolvedBy: unknown;
+    returnNotes: unknown;
+    returnedAt: unknown;
+    remainingCount: unknown;
+    partialReturn: unknown;
+    updatedByEmail: unknown;
+  } | null;
+  evaluated: {
+    isPartialUnreturned: boolean;
+    unreturnedCount: number | null;
+    isResolvedPartial: boolean;
+  };
+  diagnosis: string;
+  wasStaleLocalCache: boolean;
+  refreshedRental: Rental | null;
+  checkedAt: string;
+  errorCode?: string;
+  errorMessage?: string;
+}
+
+/**
+ * Reconcile any locally cached unresolved partial-unreturned records against live Firestore.
+ * Cost: 0 reads if no local partial-unreturned records exist; 1 getDocFromServer per cached item (max 10).
+ * Fixes cross-origin/cross-device stale localStorage zombies (e.g., resolved on preview, still cached on tab.srider.kr).
+ */
+export async function reconcileLocalPartialUnreturnedWithServer(): Promise<Rental[]> {
+  const localPartials = getLocalRentals()
+    .filter((r) => isPartialUnreturnedRental(r))
+    .slice(0, 10);
+
+  if (localPartials.length === 0) {
+    return [];
+  }
+
+  const updatedList: Rental[] = [];
+  const deletedIds = new Set<string>();
+  const resolvedMap = new Map<string, Rental>();
+
+  await Promise.all(
+    localPartials.map(async (localItem) => {
+      const targetId = (localItem.id || '').trim();
+      if (!targetId) return;
+      try {
+        const docRef = doc(db, RENTALS_COLLECTION, targetId);
+        let snap;
+        try {
+          snap = await getDocFromServer(docRef);
+        } catch {
+          snap = await getDoc(docRef);
+        }
+
+        if (!snap.exists()) {
+          // Check legacy id field before concluding deleted
+          const legacySnap = await getDocs(
+            query(collection(db, RENTALS_COLLECTION), where('id', '==', targetId), limit(1))
+          );
+          if (legacySnap.empty) {
+            deletedIds.add(targetId);
+            console.info(
+              `[TabZone][reconcilePartial] 서버에 문서 없음(삭제됨) → 로컬 캐시 제거: ${targetId}`
+            );
+            return;
+          }
+          const legacyDoc = legacySnap.docs[0];
+          const fresh = { ...(legacyDoc.data() as Rental), id: legacyDoc.id };
+          resolvedMap.set(targetId, fresh);
+          updatedList.push(fresh);
+          return;
+        }
+
+        const fresh = { ...(snap.data() as Rental), id: snap.id };
+        resolvedMap.set(targetId, fresh);
+        updatedList.push(fresh);
+      } catch (err: any) {
+        console.warn('[TabZone][reconcilePartial] 서버 확인 보류:', {
+          id: targetId,
+          code: err?.code,
+          message: err?.message,
+        });
+      }
+    })
+  );
+
+  if (deletedIds.size > 0 || resolvedMap.size > 0) {
+    const existingLocal = getLocalRentals();
+    const nextLocal = existingLocal
+      .filter((r) => !deletedIds.has(r.id))
+      .map((r) => resolvedMap.get(r.id) ?? r);
+    saveLocalRentals(nextLocal);
+
+    if (cachedReturnedRentals !== null) {
+      cachedReturnedRentals = uniqueRentals(
+        cachedReturnedRentals
+          .filter((r) => !deletedIds.has(r.id))
+          .map((r) => resolvedMap.get(r.id) ?? r)
+      );
+    }
+    if (cachedActiveRentals !== null) {
+      cachedActiveRentals = cachedActiveRentals.filter((r) => {
+        if (deletedIds.has(r.id)) return false;
+        const fresh = resolvedMap.get(r.id);
+        return !fresh || fresh.status === '대여 중';
+      });
+    }
+  }
+
+  return updatedList;
+}
+
+/**
+ * On-demand live Firestore document inspection for a rental record (1 getDocFromServer read).
+ * Reports exact DB fields and why the '부분 미반납' badge is (or is not) shown.
+ * If the server document is already resolved, immediately updates local caches so stale UI clears.
+ */
+export async function inspectRentalDocument(rental: Rental): Promise<RentalDbInspectionResult> {
+  const requestedId = (rental?.id || '').trim();
+  const checkedAt = new Date().toISOString();
+
+  if (!requestedId) {
+    return {
+      requestedId: '',
+      docId: '',
+      exists: false,
+      foundViaLegacyField: false,
+      serverFields: null,
+      evaluated: { isPartialUnreturned: false, unreturnedCount: 0, isResolvedPartial: false },
+      diagnosis: '대여 기록에 고유 문서 ID가 없습니다.',
+      wasStaleLocalCache: false,
+      refreshedRental: null,
+      checkedAt,
+    };
+  }
+
+  try {
+    const docRef = doc(db, RENTALS_COLLECTION, requestedId);
+    let snap;
+    try {
+      snap = await getDocFromServer(docRef);
+    } catch {
+      snap = await getDoc(docRef);
+    }
+
+    let foundViaLegacyField = false;
+    let rawData: Record<string, unknown> | null = null;
+    let actualDocId = requestedId;
+
+    if (snap.exists()) {
+      rawData = snap.data() as Record<string, unknown>;
+      actualDocId = snap.id;
+    } else {
+      const legacySnap = await getDocs(
+        query(collection(db, RENTALS_COLLECTION), where('id', '==', requestedId), limit(1))
+      );
+      if (!legacySnap.empty) {
+        foundViaLegacyField = true;
+        actualDocId = legacySnap.docs[0].id;
+        rawData = legacySnap.docs[0].data() as Record<string, unknown>;
+      }
+    }
+
+    if (!rawData) {
+      // Purge stale non-existent record from localStorage
+      const cleanedLocal = getLocalRentals().filter((r) => r.id !== requestedId);
+      saveLocalRentals(cleanedLocal);
+      const missingResult: RentalDbInspectionResult = {
+        requestedId,
+        docId: requestedId,
+        exists: false,
+        foundViaLegacyField: false,
+        serverFields: null,
+        evaluated: { isPartialUnreturned: false, unreturnedCount: 0, isResolvedPartial: false },
+        diagnosis: `Firestore rentals/${requestedId} 문서가 존재하지 않습니다. (로컬 캐시 잔존 기록일 가능성 → 로컬 캐시 정리 완료)`,
+        wasStaleLocalCache: true,
+        refreshedRental: null,
+        checkedAt,
+      };
+      console.info('[TabZone][DB조회] 문서 미존재:', missingResult);
+      return missingResult;
+    }
+
+    const freshRental: Rental = {
+      ...(rawData as unknown as Rental),
+      id: actualDocId,
+    };
+    const evaluated = getPartialUnreturnedInfo(freshRental);
+    const localWasPartial = isPartialUnreturnedRental(rental);
+    const wasStaleLocalCache = localWasPartial && !evaluated.isPartialUnreturned;
+
+    // Synchronize local caches with live server document immediately
+    const nextLocal = uniqueRentals([
+      freshRental,
+      ...getLocalRentals().filter((r) => r.id !== requestedId && r.id !== actualDocId),
+    ]);
+    saveLocalRentals(nextLocal);
+    if (cachedReturnedRentals !== null) {
+      cachedReturnedRentals = uniqueRentals([
+        freshRental,
+        ...cachedReturnedRentals.filter((r) => r.id !== requestedId && r.id !== actualDocId),
+      ]);
+    }
+
+    const serverFields = {
+      status: rawData.status ?? null,
+      unreturnedQuantity:
+        'unreturnedQuantity' in rawData ? rawData.unreturnedQuantity : '(필드 없음)',
+      partialReturnResolved:
+        'partialReturnResolved' in rawData ? rawData.partialReturnResolved : '(필드 없음)',
+      partialReturnResolvedAt:
+        'partialReturnResolvedAt' in rawData ? rawData.partialReturnResolvedAt : '(필드 없음)',
+      partialReturnResolvedBy:
+        'partialReturnResolvedBy' in rawData ? rawData.partialReturnResolvedBy : '(필드 없음)',
+      returnNotes: 'returnNotes' in rawData ? rawData.returnNotes : '(필드 없음)',
+      returnedAt: 'returnedAt' in rawData ? rawData.returnedAt : '(필드 없음)',
+      remainingCount: 'remainingCount' in rawData ? rawData.remainingCount : '(필드 없음)',
+      partialReturn: 'partialReturn' in rawData ? rawData.partialReturn : '(필드 없음)',
+      updatedByEmail: 'updatedByEmail' in rawData ? rawData.updatedByEmail : '(필드 없음)',
+    };
+
+    let diagnosis = '';
+    if (!evaluated.isPartialUnreturned) {
+      diagnosis = wasStaleLocalCache
+        ? '서버 DB는 이미 전량 회수 완료 상태이나, 이 브라우저의 이전 localStorage 캐시가 남아 표시되었습니다. 방금 서버 최신 상태로 자동 동기화했습니다.'
+        : '서버 DB 기준 전량 반납 완료 상태입니다.';
+    } else if (
+      typeof rawData.unreturnedQuantity === 'number' &&
+      rawData.unreturnedQuantity > 0
+    ) {
+      diagnosis = `서버 DB의 unreturnedQuantity=${rawData.unreturnedQuantity}, partialReturnResolved=${String(
+        rawData.partialReturnResolved
+      )} 값이 미회수 상태로 남아 있어 '부분 미반납' 배지가 표시됩니다.`;
+    } else if (
+      typeof rawData.returnNotes === 'string' &&
+      rawData.returnNotes.includes('미반납')
+    ) {
+      diagnosis = `서버 DB의 returnNotes="${rawData.returnNotes}"에 '미반납' 문구가 있고 partialReturnResolved/unreturnedQuantity=0 완료 필드가 아직 기록되지 않아 '부분 미반납' 배지가 표시됩니다.`;
+    } else {
+      diagnosis = '서버 DB 필드가 미반납 상태로 판정되었습니다.';
+    }
+
+    const result: RentalDbInspectionResult = {
+      requestedId,
+      docId: actualDocId,
+      exists: true,
+      foundViaLegacyField,
+      serverFields,
+      evaluated,
+      diagnosis,
+      wasStaleLocalCache,
+      refreshedRental: freshRental,
+      checkedAt,
+    };
+    console.info('[TabZone][DB조회] 대여 문서 실시간 필드:', result);
+    return result;
+  } catch (error: any) {
+    const errorCode = error?.code || 'unknown';
+    const errorMessage = error?.message || String(error);
+    console.error('[TabZone][DB조회] 실패:', {
+      requestedId,
+      code: errorCode,
+      message: errorMessage,
+      error,
+    });
+    return {
+      requestedId,
+      docId: requestedId,
+      exists: false,
+      foundViaLegacyField: false,
+      serverFields: null,
+      evaluated: getPartialUnreturnedInfo(rental),
+      diagnosis: `Firestore 실시간 조회 실패 [${errorCode}]: ${errorMessage}`,
+      wasStaleLocalCache: false,
+      refreshedRental: null,
+      checkedAt,
+      errorCode,
+      errorMessage,
+    };
+  }
+}
+
 /**
  * 1. Fetch ONLY currently active rentals ('대여 중') using one-shot getDocs.
  * Uses in-memory cache and in-flight deduplication to avoid duplicate reads.
+ * Also reconciles any locally cached unresolved partial-unreturned records against live Firestore.
  */
 export async function fetchActiveRentals(forceRefresh = false): Promise<Rental[]> {
   if (!forceRefresh && cachedActiveRentals !== null) {
@@ -354,7 +646,10 @@ export async function fetchActiveRentals(forceRefresh = false): Promise<Rental[]
         collection(db, RENTALS_COLLECTION),
         where('status', '==', '대여 중')
       );
-      const snapshot = await getDocs(q);
+      const [snapshot] = await Promise.all([
+        getDocs(q),
+        reconcileLocalPartialUnreturnedWithServer(),
+      ]);
       const list: Rental[] = [];
       snapshot.forEach((docSnap) => {
         const item = docSnap.data() as Rental;
@@ -994,10 +1289,19 @@ export async function completePartialReturn(
   };
 
   let authoritativeId = targetId;
+  let verifiedServerData: Record<string, unknown> | null = null;
+
+  console.info('[TabZone][completePartialReturn] Firestore updateDoc 시작:', {
+    docId: targetId,
+    authUserEmail: auth.currentUser?.email || null,
+    operatorEmail: operator.email,
+    payload: updatePayload,
+  });
 
   // 1. Update original Firestore document FIRST — never mutate local cache or write audit logs on failure
   try {
     const docRef = doc(db, RENTALS_COLLECTION, targetId);
+    let updatedRef = docRef;
     try {
       await updateDoc(docRef, updatePayload);
     } catch (directError: any) {
@@ -1007,29 +1311,70 @@ export async function completePartialReturn(
           query(collection(db, RENTALS_COLLECTION), where('id', '==', targetId), limit(5))
         );
         if (legacySnap.empty) {
-          throw new Error(
-            `서버에서 원본 대여 문서를 찾을 수 없습니다 (ID: ${targetId}). 이미 삭제되었거나 동기화되지 않은 기록입니다.`
+          const notFoundErr: any = new Error(
+            `[not-found] 서버에서 원본 대여 문서를 찾을 수 없습니다 (ID: ${targetId}). 이미 삭제되었거나 동기화되지 않은 기록입니다.`
           );
+          notFoundErr.code = 'not-found';
+          throw notFoundErr;
         }
-        await Promise.all(legacySnap.docs.map((matchedDoc) => updateDoc(matchedDoc.ref, updatePayload)));
+        await Promise.all(
+          legacySnap.docs.map((matchedDoc) => updateDoc(matchedDoc.ref, updatePayload))
+        );
         authoritativeId = legacySnap.docs[0].id;
+        updatedRef = legacySnap.docs[0].ref;
       } else {
         throw directError;
       }
     }
+
+    // Read back committed server document (1 targeted read) to verify exact persisted DB fields
+    try {
+      const verifySnap = await getDocFromServer(updatedRef);
+      if (verifySnap.exists()) {
+        verifiedServerData = verifySnap.data() as Record<string, unknown>;
+      }
+    } catch {
+      const verifySnap = await getDoc(updatedRef).catch(() => null);
+      if (verifySnap?.exists()) {
+        verifiedServerData = verifySnap.data() as Record<string, unknown>;
+      }
+    }
+
+    console.info('[TabZone][completePartialReturn] Firestore updateDoc 성공:', {
+      docId: authoritativeId,
+      verifiedFields: verifiedServerData
+        ? {
+            status: verifiedServerData.status,
+            unreturnedQuantity: verifiedServerData.unreturnedQuantity,
+            partialReturnResolved: verifiedServerData.partialReturnResolved,
+            partialReturnResolvedAt: verifiedServerData.partialReturnResolvedAt,
+            partialReturnResolvedBy: verifiedServerData.partialReturnResolvedBy,
+            returnNotes: verifiedServerData.returnNotes,
+            remainingCount: verifiedServerData.remainingCount ?? null,
+            partialReturn: verifiedServerData.partialReturn ?? null,
+          }
+        : updatePayload,
+    });
   } catch (error: any) {
-    const code = error?.code || '';
-    console.error('Firestore completePartialReturn updateDoc failed:', error);
+    const code = error?.code || 'unknown';
+    const rawMessage = error?.message || String(error);
+    console.error('[TabZone][completePartialReturn] Firestore updateDoc 실패:', {
+      docId: targetId,
+      code,
+      message: rawMessage,
+      authUserEmail: auth.currentUser?.email || null,
+      error,
+    });
     if (code === 'permission-denied') {
       throw new Error(
-        '서버 권한(permission-denied)으로 인해 원본 대여 문서를 갱신하지 못했습니다. 관리자 계정 로그인 상태 또는 Firestore 보안 규칙을 확인해 주세요.'
+        `[permission-denied] 서버 보안 규칙에 의해 원본 대여 문서 갱신이 거부되었습니다 (${rawMessage}). 최신 앱 버전 배포 여부와 관리자 로그인 상태를 확인해 주세요.`
       );
     }
-    if (error instanceof Error && error.message.includes('원본 대여 문서를 찾을 수 없습니다')) {
+    if (code === 'not-found' && rawMessage.includes('원본 대여 문서를 찾을 수 없습니다')) {
       throw error;
     }
     throw new Error(
-      `원본 대여 문서 상태를 서버에 저장하지 못했습니다 (${code || error?.message || '네트워크 오류'}). 잠시 후 다시 시도해 주세요.`
+      `[${code}] 원본 대여 문서 상태를 서버에 저장하지 못했습니다 (${rawMessage}). 잠시 후 다시 시도해 주세요.`
     );
   }
 

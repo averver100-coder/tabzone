@@ -82,9 +82,11 @@ import {
   getLocalRentals,
   getPartialUnreturnedSummary,
   getRecommendedCart,
+  inspectRentalDocument,
   isPartialUnreturnedRental,
   isReturnedHistoryLoaded,
   isStrictActiveRental,
+  RentalDbInspectionResult,
   RentalSummaryCounts,
   RentalUpdateInput,
   RETURNED_HISTORY_PAGE_SIZE,
@@ -1160,10 +1162,14 @@ function AppContent() {
       );
       playReturnSuccessSound();
       showToast(
-        `✅ ${rental.teacherName} (${rental.gradeClass}) ${rental.cartUsed} 잔여 미반납 태블릿 회수가 완료되었습니다.`
+        `✅ ${rental.teacherName} (${rental.gradeClass}) 잔여 반납 완료 저장 성공 (docId=${resolvedRecord.id}, unreturnedQuantity=0, partialReturnResolved=true)`
       );
     } catch (err: any) {
-      console.error('Complete partial return error:', err);
+      console.error('[TabZone] Complete partial return error:', {
+        code: err?.code,
+        message: err?.message,
+        err,
+      });
       const reason =
         err?.message || '원본 대여 문서 상태를 서버에 갱신하지 못했습니다.';
       showToast(`❌ 잔여 반납 완료 실패: ${reason}`);
@@ -1172,6 +1178,38 @@ function AppContent() {
       setResolvingPartialId(null);
     }
   };
+
+  // On-demand live Firestore document inspection for a partial-unreturned row (1 targeted read)
+  const handleInspectPartialRental = useCallback(
+    async (rental: Rental): Promise<RentalDbInspectionResult> => {
+      const result = await inspectRentalDocument(rental);
+      if (result.errorCode) {
+        showToast(
+          `❌ DB 실시간 조회 실패 [${result.errorCode}]: ${result.errorMessage || '네트워크 오류'}`
+        );
+      } else if (!result.exists) {
+        setRentals((prev) => prev.filter((r) => r.id !== rental.id));
+        showToast(`⚠️ 서버에 문서가 없어 로컬 캐시에서 정리했습니다 (ID: ${rental.id}).`);
+      } else if (result.refreshedRental) {
+        setRentals((prev) =>
+          uniqueRentals(
+            prev.map((r) =>
+              r.id === rental.id || r.id === result.refreshedRental!.id
+                ? result.refreshedRental!
+                : r
+            )
+          )
+        );
+        if (result.wasStaleLocalCache) {
+          showToast(
+            `🔄 서버 DB는 이미 전량 회수 완료 상태입니다. 로컬 캐시를 최신으로 동기화했습니다.`
+          );
+        }
+      }
+      return result;
+    },
+    []
+  );
 
   // Admin & Superadmin: Update rental or return details in Master Management
   const handleUpdateRental = async (
@@ -1438,6 +1476,7 @@ function AppContent() {
           returningId={returningId}
           onCompletePartialReturn={handleCompletePartialReturn}
           resolvingPartialId={resolvingPartialId}
+          onInspectPartialRental={handleInspectPartialRental}
           onExtend={handleExtendRental}
           extendingId={extendingId}
         />
