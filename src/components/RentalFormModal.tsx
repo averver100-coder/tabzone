@@ -4,6 +4,7 @@ import {
   Check,
   ChevronDown,
   Clock,
+  GripHorizontal,
   History,
   Info,
   Loader2,
@@ -18,6 +19,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
+import { motion, useDragControls } from 'motion/react';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   buildExpectedReturnIso,
@@ -835,13 +837,47 @@ export const RentalFormModal: React.FC<RentalFormModalProps> = ({
   const [approver, setApprover] = useState<string>('');
   const [missingFields, setMissingFields] = useState<string[]>([]);
   const [showTimetableInfo, setShowTimetableInfo] = useState<boolean>(false);
+  const [showCloseConfirm, setShowCloseConfirm] = useState<boolean>(false);
+  const [isNudged, setIsNudged] = useState<boolean>(false);
 
   // Track if studentRep was auto-filled so changing class can update it seamlessly
   const autoFilledRepRef = useRef<string | null>(null);
   const scrollFormRef = useRef<HTMLFormElement | null>(null);
+  const constraintsRef = useRef<HTMLDivElement | null>(null);
+  const dialogCardRef = useRef<HTMLDivElement | null>(null);
+  const nudgeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const prevIsOpenRef = useRef<boolean>(false);
+  const initialRecommendedCartRef = useRef<CartType>(recommendedCart);
+  const dragControls = useDragControls();
+
+  const triggerNudgeFeedback = useCallback(() => {
+    if (nudgeTimerRef.current) {
+      clearTimeout(nudgeTimerRef.current);
+    }
+    setIsNudged(false);
+    requestAnimationFrame(() => {
+      setIsNudged(true);
+      nudgeTimerRef.current = setTimeout(() => {
+        setIsNudged(false);
+        nudgeTimerRef.current = null;
+      }, 380);
+    });
+  }, []);
 
   useEffect(() => {
-    if (isOpen) {
+    return () => {
+      if (nudgeTimerRef.current) {
+        clearTimeout(nudgeTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    const justOpened = isOpen && !prevIsOpenRef.current;
+    prevIsOpenRef.current = isOpen;
+
+    if (justOpened) {
+      initialRecommendedCartRef.current = recommendedCart;
       setCartUsed(recommendedCart);
       setPeriod('');
       setExpectedReturnTime('');
@@ -856,20 +892,40 @@ export const RentalFormModal: React.FC<RentalFormModalProps> = ({
       setApprover('');
       setMissingFields([]);
       setShowTimetableInfo(false);
+      setShowCloseConfirm(false);
+      setIsNudged(false);
       autoFilledRepRef.current = null;
     }
   }, [isOpen, recommendedCart]);
 
+  // Block ESC closing completely and give subtle visual attention feedback instead
   useEffect(() => {
     if (!isOpen) return;
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !isSubmitting) {
-        onClose();
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        triggerNudgeFeedback();
       }
     };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, onClose, isSubmitting]);
+    window.addEventListener('keydown', handleKeyDown, true);
+    return () => window.removeEventListener('keydown', handleKeyDown, true);
+  }, [isOpen, triggerNudgeFeedback]);
+
+  // Passive outside-pointer listener: never blocks background scrolling/viewing and never closes dialog;
+  // only gives subtle border highlight + gentle nudge when user taps outside the dialog.
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleOutsidePointerDown = (e: PointerEvent) => {
+      const cardEl = dialogCardRef.current;
+      if (!cardEl) return;
+      if (e.target instanceof Node && !cardEl.contains(e.target)) {
+        triggerNudgeFeedback();
+      }
+    };
+    document.addEventListener('pointerdown', handleOutsidePointerDown, { passive: true });
+    return () => document.removeEventListener('pointerdown', handleOutsidePointerDown);
+  }, [isOpen, triggerNudgeFeedback]);
 
   const uniqueTeachers = useMemo(() => {
     const deduplicated = Array.from(
@@ -1082,6 +1138,42 @@ export const RentalFormModal: React.FC<RentalFormModalProps> = ({
     setApprover(name);
   }, []);
 
+  const hasUnsavedInput = useMemo(() => {
+    return Boolean(
+      period ||
+        expectedReturnTime ||
+        grade ||
+        classNum ||
+        teacherName ||
+        studentRep.trim() ||
+        studentSignature ||
+        approver ||
+        quantity !== 20 ||
+        cartUsed !== initialRecommendedCartRef.current
+    );
+  }, [
+    period,
+    expectedReturnTime,
+    grade,
+    classNum,
+    teacherName,
+    studentRep,
+    studentSignature,
+    approver,
+    quantity,
+    cartUsed,
+  ]);
+
+  const handleRequestClose = useCallback(() => {
+    if (isSubmitting) return;
+    if (hasUnsavedInput) {
+      setShowCloseConfirm(true);
+      triggerNudgeFeedback();
+      return;
+    }
+    onClose();
+  }, [isSubmitting, hasUnsavedInput, onClose, triggerNudgeFeedback]);
+
   if (!isOpen) return null;
 
   const currentCartAvailable =
@@ -1155,42 +1247,80 @@ export const RentalFormModal: React.FC<RentalFormModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 bg-black/60 overflow-y-auto modal-backdrop-gpu"
-      onClick={(e) => {
-        if (e.target === e.currentTarget && !isSubmitting) {
-          onClose();
-        }
-      }}
+      ref={constraintsRef}
+      className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-5 bg-slate-900/10 pointer-events-none"
     >
-      <div
-        className="w-full max-w-5xl bg-white rounded-3xl shadow-2xl border border-slate-200 overflow-hidden my-auto max-h-[96vh] flex flex-col modal-backdrop-gpu"
-        onClick={(e) => e.stopPropagation()}
+      <motion.div
+        drag
+        dragControls={dragControls}
+        dragListener={false}
+        dragMomentum={false}
+        dragElastic={0}
+        dragConstraints={constraintsRef}
+        className="pointer-events-auto w-full max-w-4xl my-auto"
       >
-        {/* Modal Header */}
-        <div className="px-6 py-4 bg-gradient-to-r from-blue-700 via-blue-600 to-indigo-700 text-white flex items-center justify-between shrink-0">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-white/20 flex items-center justify-center shrink-0">
-              <Tablet className="w-5 h-5 text-white" />
-            </div>
-            <div>
-              <h2 className="text-lg sm:text-xl font-black tracking-tight">태블릿 스마트 대여 등록</h2>
-              <p className="text-xs text-blue-100 font-medium mt-0.5">교실 수업용 스마트 태블릿 대여 및 반납 기록</p>
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            disabled={isSubmitting}
-            className="w-9 h-9 rounded-xl text-white/80 hover:text-white hover:bg-white/15 flex items-center justify-center transition active:scale-95 cursor-pointer"
-            aria-label="닫기"
+        <div
+          ref={dialogCardRef}
+          role="dialog"
+          aria-modal="false"
+          aria-label="태블릿 스마트 대여 등록"
+          className={`w-full bg-white rounded-3xl overflow-hidden max-h-[88vh] flex flex-col transition-[box-shadow,border-color] duration-200 ${
+            isNudged
+              ? 'shadow-2xl border-2 border-blue-500 ring-4 ring-blue-400/50 animate-modal-nudge'
+              : 'shadow-2xl border-2 border-blue-200'
+          }`}
+        >
+          {/* Draggable Modeless Header Bar */}
+          <div
+            onPointerDown={(e) => {
+              if ((e.target as HTMLElement).closest('button')) return;
+              dragControls.start(e);
+            }}
+            className="px-5 sm:px-6 py-3.5 sm:py-4 bg-gradient-to-r from-blue-700 via-blue-600 to-indigo-700 text-white flex items-center justify-between gap-3 shrink-0 select-none touch-none cursor-grab active:cursor-grabbing"
+            title="파란색 상단 바를 드래그하여 창 위치를 자유롭게 이동할 수 있습니다"
           >
-            <X className="w-5 h-5" />
-          </button>
-        </div>
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-white/20 flex items-center justify-center shrink-0">
+                <Tablet className="w-5 h-5 text-white" />
+              </div>
+              <div className="min-w-0">
+                <div className="flex items-center gap-2">
+                  <h2 className="text-base sm:text-xl font-black tracking-tight truncate">
+                    태블릿 스마트 대여 등록
+                  </h2>
+                  <GripHorizontal
+                    className="w-4 h-4 text-blue-200/90 shrink-0 hidden sm:block"
+                    aria-hidden="true"
+                  />
+                </div>
+                <p className="text-[11px] sm:text-xs text-blue-100 font-medium mt-0.5 truncate">
+                  상단 바를 끌어 이동 가능 · 뒤쪽 보관함/대여 목록을 보면서 입력할 수 있습니다
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={handleRequestClose}
+              disabled={isSubmitting}
+              className="w-9 h-9 rounded-xl text-white/85 hover:text-white hover:bg-white/15 flex items-center justify-center transition active:scale-95 cursor-pointer shrink-0"
+              aria-label="닫기"
+              title="창 닫기"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
 
-        {/* Modal Body */}
-        <div className="relative flex-1 min-h-0 flex flex-col">
-          <form ref={scrollFormRef} onSubmit={handleSubmit} className="p-5 sm:p-7 space-y-4 flex-1 overflow-y-auto flex flex-col justify-between">
+          {/* Modal Body */}
+          <div className="relative flex-1 min-h-0 flex flex-col">
+            <form
+              id="rental-create-form"
+              ref={scrollFormRef}
+              onSubmit={handleSubmit}
+              onChangeCapture={() => {
+                if (showCloseConfirm) setShowCloseConfirm(false);
+              }}
+              className="p-4 sm:p-6 space-y-4 flex-1 overflow-y-auto flex flex-col justify-between"
+            >
           {/* Missing Fields Error Alert Notice */}
           {missingFields.length > 0 && (
             <div className="p-3.5 rounded-2xl bg-rose-50 border border-rose-300 text-rose-900 space-y-1 shrink-0">
@@ -1295,39 +1425,67 @@ export const RentalFormModal: React.FC<RentalFormModalProps> = ({
               />
             </div>
           </div>
-
-          {/* Footer Submit Bar */}
-          <div className="pt-3 flex items-center justify-end gap-3 border-t border-slate-100 shrink-0">
-            <button
-              type="button"
-              onClick={onClose}
-              disabled={isSubmitting}
-              className="h-11 px-6 rounded-2xl bg-slate-100 hover:bg-slate-200 active:scale-95 text-slate-700 font-bold text-sm transition cursor-pointer"
-            >
-              취소
-            </button>
-            <button
-              type="submit"
-              disabled={isSubmitting}
-              className="flex-1 sm:flex-none h-11 sm:h-12 px-8 rounded-2xl bg-gradient-to-r from-blue-600 via-indigo-600 to-blue-700 hover:from-blue-700 hover:to-indigo-700 active:scale-95 text-white font-black text-sm sm:text-base shadow-lg shadow-blue-600/30 flex items-center justify-center gap-2 transition cursor-pointer disabled:opacity-50"
-            >
-              {isSubmitting ? (
-                <>
-                  <Loader2 className="w-5 h-5 animate-spin" />
-                  <span>대여 기록 등록 중...</span>
-                </>
-              ) : (
-                <>
-                  <Check className="w-5 h-5 stroke-[3]" />
-                  <span>태블릿 {quantity}대 대여 확정하기</span>
-                </>
-              )}
-            </button>
-          </div>
           </form>
           <ScrollToTopButton containerRef={scrollFormRef} />
         </div>
-      </div>
+
+        {/* Inline Unsaved Changes Confirmation Banner */}
+        {showCloseConfirm && (
+          <div className="px-4 sm:px-6 py-2.5 bg-amber-50 border-t border-amber-200 flex flex-wrap items-center justify-between gap-2 shrink-0">
+            <div className="flex items-center gap-2 text-xs sm:text-sm font-bold text-amber-950">
+              <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
+              <span>입력 중인 내용이 사라집니다. 정말 닫을까요?</span>
+            </div>
+            <div className="flex items-center gap-2 ml-auto">
+              <button
+                type="button"
+                onClick={() => setShowCloseConfirm(false)}
+                className="h-8.5 px-3.5 rounded-xl bg-white hover:bg-amber-100 border border-amber-300 text-amber-900 font-bold text-xs transition cursor-pointer active:scale-95"
+              >
+                계속 작성
+              </button>
+              <button
+                type="button"
+                onClick={onClose}
+                className="h-8.5 px-3.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-black text-xs shadow-xs transition cursor-pointer active:scale-95"
+              >
+                닫기 확인
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Pinned Footer Submit Bar */}
+        <div className="px-4 sm:px-6 py-3 flex items-center justify-end gap-3 border-t border-slate-100 bg-white shrink-0">
+          <button
+            type="button"
+            onClick={handleRequestClose}
+            disabled={isSubmitting}
+            className="h-11 px-6 rounded-2xl bg-slate-100 hover:bg-slate-200 active:scale-95 text-slate-700 font-bold text-sm transition cursor-pointer disabled:opacity-50"
+          >
+            취소
+          </button>
+          <button
+            type="submit"
+            form="rental-create-form"
+            disabled={isSubmitting}
+            className="flex-1 sm:flex-none h-11 sm:h-12 px-8 rounded-2xl bg-gradient-to-r from-blue-600 via-indigo-600 to-blue-700 hover:from-blue-700 hover:to-indigo-700 active:scale-95 text-white font-black text-sm sm:text-base shadow-lg shadow-blue-600/30 flex items-center justify-center gap-2 transition cursor-pointer disabled:opacity-50"
+          >
+            {isSubmitting ? (
+              <>
+                <Loader2 className="w-5 h-5 animate-spin" />
+                <span>대여 기록 등록 중...</span>
+              </>
+            ) : (
+              <>
+                <Check className="w-5 h-5 stroke-[3]" />
+                <span>태블릿 {quantity}대 대여 확정하기</span>
+              </>
+            )}
+          </button>
+        </div>
+        </div>
+      </motion.div>
     </div>
   );
 };
